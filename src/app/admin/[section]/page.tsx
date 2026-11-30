@@ -258,7 +258,7 @@ function Rides() {
       { key: "createdAt", label: "Pedido", render: (r) => dateTime(r.createdAt) }, { key: "statusLabel", label: "Situação", render: (r) => <span className="flex flex-wrap gap-1"><Badge tone={r.status === "completed" ? "ok" : r.status === "cancelled" ? "danger" : "brand"}>{r.statusLabel}</Badge>{r.reviewReason && <Badge tone="warn">Para revisão</Badge>}</span> },
       { key: "route", label: "Trajeto", render: (r) => `${r.origin.label} → ${r.dest.label}` }, { key: "distanceM", label: "Distância", render: (r) => km(r.distanceM) },
       { key: "driver", label: "Motorista", render: (r) => r.driver?.name ?? "—" }, { key: "grossCents", label: "Bruto", kind: "money" }, { key: "commissionCents", label: "Comissão", kind: "money" },
-      { key: "paymentMethod", label: "Pagamento", render: (r) => METHOD_LABEL[r.paymentMethod] },
+      { key: "paymentMethod", label: "Pagamento", render: (r) => <span className="flex flex-wrap gap-1">{METHOD_LABEL[r.paymentMethod]}{r.status === "completed" && r.paymentStatus === "failed" && <Badge tone="danger">{r.paymentMethod === "card" ? "Cartão recusado" : "Pix falhou ou venceu"}</Badge>}{r.paymentStatus === "refunded" && <Badge tone="warn">Devolvido</Badge>}</span> },
       { key: "reviewReason", label: "Revisão", render: (r) => r.reviewReason ?? "—" },
     ]} actions={canResolve ? (r) => !resolvable(r) ? null : (
       <div className="flex gap-1">
@@ -268,12 +268,24 @@ function Rides() {
     ) : undefined} />}</>;
 }
 
+const PAY_STATUS: Record<string, string> = { paid: "Pago", pending: "Pendente", failed: "Falhou", creating: "Gerando", expired: "Venceu", refunded: "Devolvido", review: "Em revisão", reserved: "Reservado", released: "Reserva cancelada", capture_failed: "Captura recusada" };
+const DEBT_REASON: Record<string, string> = { capture_failed: "Cartão recusado no fim da corrida", over_reserve: "Valor acima do reservado", cancel_fee: "Taxa de cancelamento" };
+
 function Payments() {
   const role = useRole();
-  const { data, loading, reload } = useLive<{ payments: Row[]; withdrawals: Row[]; settlements: Row[] }>("/api/admin/payments");
+  const { data, loading, reload } = useLive<{ payments: Row[]; debts: Row[]; withdrawals: Row[]; settlements: Row[] }>("/api/admin/payments");
   const [reject, setReject] = useState<{ id: string; reason: string } | null>(null);
+  const [pixAct, setPixAct] = useState<{ id: string; what: "regenerate" | "manual-paid" | "card-approve" | "card-refund"; reason: string } | null>(null);
+  const [debtAct, setDebtAct] = useState<{ id: string; reason: string } | null>(null);
   const { error, busy, run } = useAction();
   if (loading && !data) return <Spinner />;
+  const pixDo = (a: { id: string; what: string; reason: string }) => run(async () => {
+    // Cartão em revisão: aprovar ou estornar (mesmo padrão do Pix: motivo, step-up e auditoria).
+    if (a.what.startsWith("card-")) await api(`/api/admin/payments/${a.id}/card-resolve`, { body: { reason: a.reason, action: a.what === "card-approve" ? "approve" : "refund" } });
+    else await api(`/api/admin/payments/${a.id}/${a.what}`, { body: { reason: a.reason } });
+    setPixAct(null); reload();
+  });
+  const debtDo = (a: { id: string; reason: string }) => run(async () => { await api(`/api/admin/passenger-debts/${a.id}/manual-paid`, { body: { reason: a.reason } }); setDebtAct(null); reload(); });
   const settle = (id: string, status: "confirmed" | "rejected", reason?: string) => run(async () => { await api(`/api/admin/settlements/${id}`, { body: { status, reason } }); setReject(null); reload(); });
   const act = (id: string, status: string) => run(async () => { await api(`/api/admin/withdrawals/${id}`, { body: { status } }); reload(); });
   return <><PageTitle sub="Marque como pago só depois de transferir: o sistema ainda não movimenta dinheiro sozinho.">Pagamentos e saques</PageTitle>
@@ -295,11 +307,42 @@ function Payments() {
     ]} actions={can(role, "payments", "write") ? (r) => r.status !== "requested" ? null : (
       <div className="flex gap-1"><button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => act(r.id, "paid")}>Marcar como pago</button><button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => act(r.id, "rejected")}>Recusar</button></div>
     ) : undefined} />}
+    <h2 className="display mt-8 mb-3 text-2xl">Dívidas de passageiros</h2>
+    <p className="mb-3 text-sm text-muted">Cartão recusado no fim da corrida, valor acima do reservado ou taxa de cancelamento. O motorista já recebeu; o passageiro fica sem pedir corridas até quitar por Pix pelo app. Dê baixa só depois de conferir que o valor entrou.</p>
+    {!data?.debts?.length ? <Empty icon="receipt" title="Nenhuma dívida de passageiro" /> : <DataTable rows={data.debts} columns={[
+      { key: "createdAt", label: "Data", render: (r) => dateTime(r.createdAt) }, { key: "passengerName", label: "Passageiro" }, { key: "amountCents", label: "Valor", kind: "money" },
+      { key: "reason", label: "Motivo", render: (r) => DEBT_REASON[r.reason] ?? r.reason },
+      { key: "status", label: "Situação", render: (r) => <span className="flex flex-wrap gap-1"><Badge tone={r.status === "paid" ? "ok" : "danger"}>{r.status === "paid" ? "Quitada" : "Em aberto"}</Badge>{r.paidVia === "manual" && <Badge tone="brand">Baixa manual</Badge>}{r.paidVia === "pix" && <Badge tone="brand">Pix pelo app</Badge>}</span> },
+    ]} actions={can(role, "payments", "write") ? (r) => r.status !== "open" ? null : debtAct?.id === r.id ? (
+      <div className="flex flex-wrap gap-1">
+        <input className="input" aria-label="Motivo da baixa da dívida" placeholder="Motivo (obrigatório)" value={debtAct.reason} onChange={(e) => setDebtAct({ id: r.id, reason: e.target.value })} />
+        <button type="button" className="btn btn-primary btn-sm" disabled={busy || debtAct.reason.trim().length < 5} onClick={() => debtDo(debtAct)}>Confirmar baixa</button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setDebtAct(null)}>Voltar</button>
+      </div>
+    ) : <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setDebtAct({ id: r.id, reason: "" })}>Dar baixa manual</button> : undefined} />}
     <h2 className="display mt-8 mb-3 text-2xl">Pagamentos de corridas</h2>
     {!data?.payments.length ? <Empty icon="receipt" title="Nenhum pagamento registrado" /> : <DataTable rows={data.payments} columns={[
-      { key: "createdAt", label: "Data", render: (r) => dateTime(r.createdAt) }, { key: "method", label: "Forma", render: (r) => METHOD_LABEL[r.method] }, { key: "provider", label: "Origem", render: (r) => r.provider === "manual" ? "Direto ao motorista" : "Mercado Pago" },
-      { key: "amountCents", label: "Valor", kind: "money" }, { key: "status", label: "Situação", render: (r) => <Badge tone={r.status === "paid" ? "ok" : r.status === "failed" ? "danger" : "warn"}>{({ paid: "Pago", pending: "Pendente", failed: "Falhou" } as Record<string, string>)[r.status]}</Badge> },
-    ]} />}</>;
+      { key: "createdAt", label: "Data", render: (r) => dateTime(r.createdAt) }, { key: "method", label: "Forma", render: (r) => r.cardLast4 ? `${METHOD_LABEL[r.method]} •••• ${r.cardLast4}` : METHOD_LABEL[r.method] }, { key: "provider", label: "Origem", render: (r) => r.provider === "manual" ? "Direto ao motorista" : "Mercado Pago" },
+      { key: "amountCents", label: "Valor", kind: "money" }, { key: "passengerName", label: "Passageiro", render: (r) => r.passengerName ?? "—" },
+      { key: "status", label: "Situação", render: (r) => <span className="flex flex-wrap gap-1"><Badge tone={r.status === "paid" || r.status === "refunded" || r.status === "released" ? "ok" : r.status === "failed" || r.status === "expired" || r.status === "review" || r.status === "capture_failed" ? "danger" : "warn"}>{PAY_STATUS[r.status] ?? r.status}</Badge>{r.paidVia === "manual" && <Badge tone="brand">Baixa manual</Badge>}</span> },
+      { key: "attempt", label: "Detalhe", render: (r) => r.provider !== "mercadopago" ? "—" : r.method === "card" ? <span className="text-xs">Reservado {brl(r.amountCents)}{r.capturedCents != null ? ` · cobrado ${brl(r.capturedCents)}` : ""}{r.note ? ` · ${r.note}` : ""}</span> : <span className="text-xs">Tentativa {r.attempt}{r.expiresAt && r.status === "pending" ? ` · vale até ${dateTime(r.expiresAt)}` : ""}{r.note ? ` · ${r.note}` : ""}</span> },
+    ]} actions={can(role, "payments", "write") ? (r) => r.provider !== "mercadopago" || (r.method === "card" && r.status !== "review") || !["failed", "expired", "review", "creating", "pending"].includes(r.status) ? null : pixAct?.id === r.id ? (
+      <div className="flex flex-wrap gap-1">
+        <input className="input" aria-label="Motivo" placeholder="Motivo (obrigatório)" value={pixAct.reason} onChange={(e) => setPixAct({ ...pixAct, reason: e.target.value })} />
+        <button type="button" className="btn btn-primary btn-sm" disabled={busy || pixAct.reason.trim().length < 5} onClick={() => pixDo(pixAct)}>{pixAct.what === "regenerate" ? "Confirmar nova cobrança" : pixAct.what === "card-refund" ? "Confirmar estorno" : pixAct.what === "card-approve" ? "Confirmar aprovação" : "Confirmar baixa"}</button>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPixAct(null)}>Voltar</button>
+      </div>
+    ) : r.method === "card" ? (
+      <div className="flex gap-1">
+        <button type="button" className="btn btn-soft btn-sm" disabled={busy} onClick={() => setPixAct({ id: r.id, what: "card-approve", reason: "" })}>Aprovar pagamento</button>
+        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setPixAct({ id: r.id, what: "card-refund", reason: "" })}>Estornar ao passageiro</button>
+      </div>
+    ) : (
+      <div className="flex gap-1">
+        {r.status !== "pending" && <button type="button" className="btn btn-soft btn-sm" disabled={busy} onClick={() => setPixAct({ id: r.id, what: "regenerate", reason: "" })}>Regerar cobrança</button>}
+        <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setPixAct({ id: r.id, what: "manual-paid", reason: "" })}>Dar baixa manual</button>
+      </div>
+    ) : undefined} />}</>;
 }
 
 const TICKET_KIND: Record<string, string> = { ajuda: "Ajuda", reclamacao: "Reclamação", sugestao: "Sugestão", ocorrencia: "Ocorrência", emergencia: "Emergência" };
@@ -412,7 +455,7 @@ function Audit() {
 function Settings() {
   const role = useRole();
   const write = can(role, "settings", "write");
-  const { data, reload } = useLive<{ dispatchWeights: DispatchWeights; dispatch: { offerTimeoutS: number; searchTimeoutS: number }; withdrawal: { minCents: number }; debt: { limitCents: number }; orbiPix: { key: string; name: string }; schedule: ScheduleRules; support: { whatsapp: string }; payments: { cash: boolean; pix_driver: boolean; card_machine: boolean }; driverRules: DriverRules }>("/api/admin/settings", { live: false });
+  const { data, reload } = useLive<{ dispatchWeights: DispatchWeights; dispatch: { offerTimeoutS: number; searchTimeoutS: number }; withdrawal: { minCents: number }; debt: { limitCents: number }; orbiPix: { key: string; name: string }; schedule: ScheduleRules; support: { whatsapp: string }; payments: { cash: boolean; pix_driver: boolean; card_machine: boolean; pix: boolean; card: boolean }; card: { holdDays: number; cancelFeeCents: number; failedHoldDays: number; riskHoldDays: number; newDriverRides: number; pairMaxPerWeek: number }; driverRules: DriverRules }>("/api/admin/settings", { live: false });
   const [draft, setDraft] = useState<NonNullable<typeof data> | null>(null);
   const { busy, error, run } = useAction();
   const [saved, setSaved] = useState(false);
@@ -445,6 +488,10 @@ function Settings() {
         <Field label="Limite da dívida (centavos)"><input className="input" inputMode="numeric" data-testid="debt-limit" disabled={!write} value={v.debt.limitCents} onChange={(e) => setDraft({ ...v, debt: { limitCents: Number(e.target.value) } })} /></Field>
         <Field label="Chave Pix da Orbi"><input className="input" data-testid="orbi-pix-key" disabled={!write} value={v.orbiPix.key} onChange={(e) => setDraft({ ...v, orbiPix: { ...v.orbiPix, key: e.target.value } })} /></Field>
         <Field label="Nome do recebedor"><input className="input" disabled={!write} value={v.orbiPix.name} onChange={(e) => setDraft({ ...v, orbiPix: { ...v.orbiPix, name: e.target.value } })} /></Field>
+        <Field label="Cartão: prazo do crédito preso por cobrança recusada (dias)" hint="Captura recusada ou em revisão: o crédito do motorista fica a liberar até a dívida ser quitada, no máximo isto (padrão 30)."><input className="input" inputMode="numeric" data-testid="card-failed-hold-days" disabled={!write} value={v.card.failedHoldDays} onChange={(e) => setDraft({ ...v, card: { ...v.card, failedHoldDays: Number(e.target.value) } })} /></Field>
+        <Field label="Cartão: prazo de risco (dias)" hint="Motorista novo, cartão salvo há menos de 7 dias ou par passageiro+motorista acima do limite semanal (padrão 30)."><input className="input" inputMode="numeric" data-testid="card-risk-hold-days" disabled={!write} value={v.card.riskHoldDays} onChange={(e) => setDraft({ ...v, card: { ...v.card, riskHoldDays: Number(e.target.value) } })} /></Field>
+        <Field label="Cartão: corridas para deixar de ser motorista novo" hint="Menos corridas concluídas que isto = prazo de risco (padrão 20)."><input className="input" inputMode="numeric" data-testid="card-new-driver-rides" disabled={!write} value={v.card.newDriverRides} onChange={(e) => setDraft({ ...v, card: { ...v.card, newDriverRides: Number(e.target.value) } })} /></Field>
+        <Field label="Cartão: corridas por semana no mesmo par passageiro+motorista" hint="Acima disso, o crédito da corrida excedente fica com prazo de risco (padrão 3)."><input className="input" inputMode="numeric" data-testid="card-pair-max" disabled={!write} value={v.card.pairMaxPerWeek} onChange={(e) => setDraft({ ...v, card: { ...v.card, pairMaxPerWeek: Number(e.target.value) } })} /></Field>
       </div>
     </section>
     <section className="card mt-4 p-5">
@@ -485,14 +532,18 @@ function Settings() {
     </section>
     <section className="card mt-4 p-5">
       <h2 className="display mb-1 text-xl">Formas de pagamento</h2>
-      <p className="mb-4 text-sm text-muted">Pagas direto ao motorista: ele recebe o valor inteiro e o extrato registra a comissão a acertar. Pix e cartão pelo app dependem do contrato com o provedor.</p>
+      <p className="mb-4 text-sm text-muted">Pagas direto ao motorista: ele recebe o valor inteiro e o extrato registra a comissão a acertar. Pix e cartão pelo app só aparecem com as chaves do Mercado Pago configuradas; desligar aqui tira a opção na hora.</p>
       <div className="space-y-2">
-        {([["cash", "Dinheiro"], ["pix_driver", "Pix na chave do motorista (QR Code gerado pelo app)"], ["card_machine", "Cartão na maquininha do motorista"]] as const).map(([k, label]) => (
+        {([["cash", "Dinheiro"], ["pix_driver", "Pix na chave do motorista (QR Code gerado pelo app)"], ["card_machine", "Cartão na maquininha do motorista"], ["pix", "Pix pelo app (Mercado Pago): cobrança gerada pela Orbi"], ["card", "Cartão pelo app (Mercado Pago): reserva no pedido e cobrança do valor final"]] as const).map(([k, label]) => (
           <label key={k} className="flex items-center gap-3 rounded-xl p-2 hover:bg-surface-2">
             <input type="checkbox" className="size-5 accent-[var(--primary)]" disabled={!write} checked={v.payments[k]} onChange={(e) => setDraft({ ...v, payments: { ...v.payments, [k]: e.target.checked } })} />
             <span>{label}</span>
           </label>
         ))}
+      </div>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <Field label="Cartão: dias para o líquido do motorista ficar sacável" hint="Corridas pagas no cartão entram como &quot;a liberar&quot; por este prazo (padrão 7). Dinheiro e Pix não mudam."><input className="input" inputMode="numeric" data-testid="card-hold-days" disabled={!write} value={v.card.holdDays} onChange={(e) => setDraft({ ...v, card: { ...v.card, holdDays: Number(e.target.value) } })} /></Field>
+        <Field label="Cartão: taxa de cancelamento (centavos)" hint="Cobrada da reserva só se o passageiro cancelar depois que o motorista chegou. 0 = sem taxa: a reserva é só cancelada."><input className="input" inputMode="numeric" data-testid="card-cancel-fee" disabled={!write} value={v.card.cancelFeeCents} onChange={(e) => setDraft({ ...v, card: { ...v.card, cancelFeeCents: Number(e.target.value) } })} /></Field>
       </div>
     </section>
     <section className="card mt-4 p-5">

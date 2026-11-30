@@ -55,6 +55,34 @@ const GOOGLE_DEFAULTS: Record<string, string> = {
 
 const numberOrNaN = (v: string | undefined) => (v === undefined || v.trim() === "" ? undefined : Number(v));
 
+/** Avisos de configuração fora de produção (não impedem a subida). */
+export function paymentConfigWarnings(env: Env): string[] {
+  const token = env.MERCADOPAGO_ACCESS_TOKEN?.trim();
+  if (!token || isRealProduction(env)) return [];
+  const out: string[] = [];
+  if (token.startsWith("APP_USR-") && envFlag(env.ALLOW_MANUAL_LOCATION)) {
+    out.push("MERCADOPAGO_ACCESS_TOKEN parece ser de produção (APP_USR-) com o modo de teste/posição manual ligado: use as credenciais de TESTE do Mercado Pago aqui.");
+  }
+  return out;
+}
+
+/** Problemas da configuração do Pix que impedem a subida em produção de verdade. */
+export function paymentConfigProblems(env: Env): string[] {
+  if (!isRealProduction(env)) return [];
+  const out: string[] = [];
+  const token = env.MERCADOPAGO_ACCESS_TOKEN?.trim();
+  if (token?.startsWith("TEST-")) out.push("MERCADOPAGO_ACCESS_TOKEN é um token de teste (TEST-): em produção use o token de produção do Mercado Pago.");
+  for (const name of ["PRUMO_PIX_POLL_MS", "PRUMO_PIX_RECONCILE_EVERY_MS", "PRUMO_PIX_RECONCILE_MIN_AGE_MS"]) {
+    if (env[name]?.trim()) out.push(`${name} muda os tempos do Pix (só para testes automatizados): remova em produção.`);
+  }
+  if (env.MERCADOPAGO_SDK_URL?.trim()) out.push("MERCADOPAGO_SDK_URL troca o SDK de cartão do navegador (só para testes automatizados): remova em produção.");
+  for (const name of ["NEXT_PUBLIC_MERCADOPAGO_PUBLIC_KEY", "MERCADOPAGO_PUBLIC_KEY"]) {
+    if (env.MERCADOPAGO_ACCESS_TOKEN?.trim() && (env[name] ?? "").trim().startsWith("TEST-")) out.push(`${name} é uma chave de teste (TEST-): em produção use a chave pública de produção do Mercado Pago.`);
+  }
+  if (env.MERCADOPAGO_API_BASE?.trim()) out.push("MERCADOPAGO_API_BASE troca o endereço do provedor (só para testes automatizados): remova em produção.");
+  return out;
+}
+
 /**
  * Lista de problemas que impedem a subida em produção de verdade. Vazia fora dela: o modo de desenvolvimento e o
  * "produção local" (banco embutido, e2e) mantêm seus atalhos de teste.
@@ -78,6 +106,7 @@ export function runtimeConfigProblems(env: Env): string[] {
   if (env.EMERGENCY_WEBHOOK_URL?.trim() && !env.EMERGENCY_WEBHOOK_SECRET?.trim()) out.push("EMERGENCY_WEBHOOK_URL definido sem EMERGENCY_WEBHOOK_SECRET: o webhook de emergência precisa de uma chave própria para assinar o corpo.");
   if (envFlag(env.TRUST_X_REAL_IP) && proxyHops(env) === null) out.push("TRUST_X_REAL_IP=true exige TRUST_PROXY_HOPS também definido.");
   out.push(...allowListProblems(env.ADMIN_ALLOWED_IPS));
+  out.push(...paymentConfigProblems(env));
   if (env.PRUMO_SKIP_EMAIL_DNS?.trim()) out.push("PRUMO_SKIP_EMAIL_DNS pula a conferência do domínio do e-mail (cadastros falsos): remova em produção.");
   // O login com Google só vale falando com o Google de verdade: endereços trocados deixariam um servidor falso assinar o login.
   for (const [name, expected] of Object.entries(GOOGLE_DEFAULTS)) {

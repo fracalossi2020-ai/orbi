@@ -100,12 +100,13 @@ test("corrida completa entre passageiro, motorista e administração", async ({ 
   const mapBox = await passenger.locator(".maplibregl-canvas").boundingBox();
   expect(mapBox!.height).toBeGreaterThan(150);
   expect(mapBox!.width).toBeGreaterThan(300);
-  // Formas pagas direto ao motorista aparecem; as que dependem do provedor, não.
+  // Formas pagas direto ao motorista aparecem; o Pix e o cartão pelo app também (o servidor de testes liga o Mercado Pago falso e as chaves de teste; a conta tem e-mail).
   const pay = passenger.getByRole("radiogroup", { name: "Forma de pagamento" });
   await expect(pay.getByRole("radio", { name: /Dinheiro/ })).toBeVisible();
   await expect(pay.getByRole("radio", { name: /Pix para o motorista/ })).toBeVisible();
   await expect(pay.getByRole("radio", { name: /Cartão na maquininha/ })).toBeVisible();
-  await expect(pay.getByRole("radio", { name: /Pix pelo app/ })).toHaveCount(0);
+  await expect(pay.getByRole("radio", { name: /Pix pelo app/ })).toBeVisible();
+  await expect(pay.getByRole("radio", { name: /Cartão pelo app/ })).toBeVisible();
   await pay.getByRole("radio", { name: /Dinheiro/ }).click();
   // Destino salvo como casa vira atalho
   await passenger.getByRole("button", { name: "Alterar partida ou destino" }).click();

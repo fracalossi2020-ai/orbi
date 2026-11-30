@@ -14,7 +14,7 @@ import { normalizePixKey, PIX_KEY_TYPES, pixKeyMatches, type PixKeyType } from "
 import { checkRateLimit } from "@/backend/auth";
 import { reauthFields, requireReauth } from "@/backend/reauth";
 import { debtLevel, DEBT_BLOCK_MESSAGE, debtCents, DEBT_WARN_RATIO } from "@/shared/debt";
-import { debtLimitCents, orbiPix } from "@/backend/debt";
+import { availableBalancesOf, debtLimitCents, heldCentsOf, orbiPix } from "@/backend/debt";
 import { requestSettlement, requestWithdrawal, subscribePlan } from "@/backend/driver-finance";
 import { sniffFile } from "@/backend/security";
 import { stripImageMetadata, uploadsDir } from "@/backend/uploads";
@@ -79,7 +79,7 @@ export const GET = route<P>(async ({ req, user, params }) => {
       // CPF da conta (do cadastro de passageiro), para o cadastro de motorista já vir preenchido. null em contas antigas.
       userCpf: user.cpf ?? null,
       offer: await pendingOffer(user.id), ride: active ? await rideView(active, "driver") : null,
-      balanceCents: await balance(user.id), manualLocationAllowed: manualLocationAllowed(), paymentRules: await paymentRules(db),
+      balanceCents: await balance(user.id), heldCents: await heldCentsOf(db, user.id), manualLocationAllowed: manualLocationAllowed(), paymentRules: await paymentRules(db),
       driverRules: await driverRules(db), termsVersion: DRIVER_TERMS_VERSION,
       rating: driver?.ratingCount ? driver.ratingSum / driver.ratingCount : null, ratingCount: driver?.ratingCount ?? 0,
     };
@@ -90,6 +90,7 @@ export const GET = route<P>(async ({ req, user, params }) => {
     // O dia, a semana e o mês de ganhos seguem o horário de Brasília.
     const since = startOfPeriodSp(trunc);
     const bal = await balance(user.id);
+    const held = await heldCentsOf(db, user.id);
     const limit = await debtLimitCents(db);
     const [pendingSettlement] = await db.select().from(s.debtSettlements).where(and(eq(s.debtSettlements.driverId, user.id), eq(s.debtSettlements.status, "pending")));
     const [lastSettlement] = await db.select().from(s.debtSettlements).where(and(eq(s.debtSettlements.driverId, user.id), eq(s.debtSettlements.status, "rejected"))).orderBy(desc(s.debtSettlements.reviewedAt)).limit(1);
@@ -100,8 +101,8 @@ export const GET = route<P>(async ({ req, user, params }) => {
       getSetting(db, "withdrawal", { minCents: 2000 }),
     ]);
     return {
-      period, balanceCents: bal, minWithdrawalCents: min.minCents, entries, withdrawals,
-      debt: { cents: debtCents(bal), limitCents: limit, level: debtLevel(bal, limit), warnRatio: DEBT_WARN_RATIO, pix: await orbiPix(db), pending: pendingSettlement ?? null, last: lastSettlement ?? null },
+      period, balanceCents: bal, heldCents: held, availableCents: bal - held, minWithdrawalCents: min.minCents, entries, withdrawals,
+      debt: { cents: debtCents(bal - held), limitCents: limit, level: debtLevel(bal - held, limit), warnRatio: DEBT_WARN_RATIO, pix: await orbiPix(db), pending: pendingSettlement ?? null, last: lastSettlement ?? null },
       summary: {
         rides: rides.length,
         grossCents: rides.reduce((a, r) => a + r.grossCents, 0),
@@ -292,7 +293,7 @@ export const POST = route<P>(async ({ req, user, params }) => {
     }
     if (driver.status !== "approved") throw new ApiError(409, "Seu cadastro ainda não foi aprovado.");
     // Dívida com a Orbi no limite: não volta a ficar online até quitar.
-    if (debtLevel(await balance(user.id), await debtLimitCents(db)) === "blocked") throw new ApiError(409, DEBT_BLOCK_MESSAGE);
+    if (debtLevel((await availableBalancesOf(db, [user.id])).get(user.id) ?? 0, await debtLimitCents(db)) === "blocked") throw new ApiError(409, DEBT_BLOCK_MESSAGE);
     // CNH vencida não roda: a regularidade vale todos os dias, não só no cadastro.
     if (driver.cnhExpiresAt && new Date(`${driver.cnhExpiresAt}T23:59:59`) < new Date()) throw new ApiError(409, "Sua CNH venceu. Envie a CNH renovada para voltar a rodar.");
     if (v.lat === undefined || v.lng === undefined) throw new ApiError(400, "Precisamos da sua localização para ficar online.");

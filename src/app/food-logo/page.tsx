@@ -9,12 +9,12 @@ const SIZES = [24, 40, 56];
 function Board({ variant, dark }: { variant: "a" | "b"; dark: boolean }) {
   const quiet = dark ? "text-[#9AA8BD]" : "text-[#536071]";
   return (
-    <div className={`space-y-5 rounded-3xl p-6 ${dark ? "bg-[#02060E] text-[#F5F7FA]" : "bg-white text-[#02060E] ring-1 ring-black/10"}`}>
+    <div className={`min-w-0 space-y-5 overflow-x-auto rounded-3xl p-5 sm:p-6 ${dark ? "bg-[#02060E] text-[#F5F7FA]" : "bg-white text-[#02060E] ring-1 ring-black/10"}`}>
       <p className={`text-xs font-semibold ${quiet}`}>Fundo {dark ? "escuro" : "claro"}</p>
       {SIZES.map((s) => (
-        <div key={s} className="flex items-center gap-4"><span className={`w-12 text-xs ${quiet}`}>{s} px</span><OrbiFoodLogo variant={variant} size={s} onDark={dark} /></div>
+        <div key={s} className="flex flex-wrap items-center gap-x-4 gap-y-2"><span className={`w-12 shrink-0 text-xs ${quiet}`}>{s} px</span><OrbiFoodLogo variant={variant} size={s} onDark={dark} /></div>
       ))}
-      <div className="flex items-center gap-4"><span className={`w-12 text-xs ${quiet}`}>Símbolo</span><OrbiFoodLogo variant={variant} size={40} symbolOnly /></div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2"><span className={`w-12 shrink-0 text-xs ${quiet}`}>Símbolo</span><OrbiFoodLogo variant={variant} size={40} symbolOnly /></div>
     </div>
   );
 }

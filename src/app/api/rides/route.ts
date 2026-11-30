@@ -3,6 +3,8 @@ import { z } from "zod";
 import { getDb, schema as s } from "@/database";
 import { ApiError, audit, body, route } from "@/backend/api";
 import { checkRateLimit } from "@/backend/auth";
+import { clientIp } from "@/backend/security";
+import { cardTokenSchema } from "@/backend/card";
 import { activeRideFor, MAX_STOPS, quote, requestRide, rideSummaries, rideView } from "@/backend/rides";
 import { nextRideCursor, pageParams, ridesBefore, ridesOrder } from "@/backend/pagination";
 import { PAYMENT_METHODS } from "@/shared/payment-methods";
@@ -13,6 +15,8 @@ const placed = point.extend({ label: z.string().trim().min(1).max(200) });
 const requestSchema = z.object({
   origin: placed, dest: placed, categoryId: z.string().uuid(), paymentMethod: z.enum(PAYMENT_METHODS),
   couponCode: z.string().trim().max(40).nullish(),
+  // Cartão pelo app: o cartão guardado e o token do código de segurança (feito no navegador, nunca o número).
+  card: z.object({ cardId: z.string().uuid(), token: cardTokenSchema }).nullish(),
   // Pedido para outra pessoa: o motorista precisa saber quem procurar e como ligar.
   rider: z.object({
     name: z.string().trim().min(2, "Digite o nome de quem vai viajar.").max(80),
@@ -51,7 +55,7 @@ export const POST = route(async ({ req, user }) => {
   }
   if (!checkRateLimit(`ride:${user.id}`, 20, 60 * 60_000)) throw new ApiError(429, "Muitos pedidos em pouco tempo. Aguarde um pouco.");
   const v = await body(req, requestSchema);
-  const ride = await requestRide(user.id, v);
+  const ride = await requestRide(user.id, { ...v, ip: clientIp(req) });
   await audit(user.id, "ride.request", "ride", ride.id);
   return rideView(ride, "passenger");
 }, { roles: PASSENGER_APP });

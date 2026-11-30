@@ -5,7 +5,7 @@ import { pickFields, STEP_UP_ACTIONS, STEP_UP_RESOURCES, stepUpMethod, userChang
 
 describe("reautenticação para ações sensíveis (A2)", () => {
   it("lista as ações e os recursos que pedem step-up", () => {
-    expect([...STEP_UP_ACTIONS].sort()).toEqual(["cpf-block-release", "cpf-release", "settings", "settlements", "staff", "withdrawals"]);
+    expect([...STEP_UP_ACTIONS].sort()).toEqual(["cpf-block-release", "cpf-release", "passenger-debts", "payments", "settings", "settlements", "staff", "withdrawals"]);
     expect([...STEP_UP_RESOURCES].sort()).toEqual(["coupons", "modalities", "plans", "regions", "tariffs"]);
   });
   it("usuário: suspender sempre pede; reativar só quando o alvo é da equipe", () => {

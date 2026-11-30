@@ -4,7 +4,7 @@ import { FOOD_DEMO_BANNER } from "@/shared/food/flag";
 import { storePhoto } from "@/shared/food/photos";
 import type { FoodStore } from "@/shared/food/types";
 
-/** Faixa de demonstração do painel da loja (/loja), do /admin/food e da página de logos. A aba do passageiro não a mostra. Sem estado. */
+/** Faixa de demonstração do painel do vendedor (/parceiro), do /admin/food e da página de logos. A aba do passageiro não a mostra. Sem estado. */
 export function DemoBanner({ children }: { children?: React.ReactNode }) {
   return (
     <div role="note" data-testid="food-demo-banner" className="mb-4 rounded-2xl bg-[color-mix(in_srgb,var(--warn)_13%,transparent)] px-4 py-2.5 text-sm text-warn">

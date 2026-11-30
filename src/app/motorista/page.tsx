@@ -429,8 +429,11 @@ export default function DriverHome() {
   if (!data) return null;
   if (!data.driver || data.driver.status !== "approved") return <Onboarding state={data} reload={reload} />;
 
+  const idle = !data.ride && !data.offer;
   return (
-    <div className="space-y-4">
+    // Computador: parado, o painel (status e saldo) fica à esquerda e o mapa à direita; com oferta ou corrida, uma coluna só, centralizada.
+    <div className={`space-y-4 ${idle ? "lg:grid lg:grid-cols-[minmax(340px,420px)_minmax(0,1fr)] lg:grid-rows-[auto_1fr] lg:items-start lg:gap-x-8 lg:space-y-0 lg:gap-y-4" : "lg:mx-auto lg:max-w-2xl"}`}>
+      <div className="space-y-4 lg:col-start-1 lg:row-start-1">
       {!data.ride && !data.offer && (
         <section className={`rounded-[28px] p-5 md:p-6 ${online ? "bg-primary text-white" : "border border-line bg-surface"}`}>
           <div className="flex items-center gap-4">
@@ -468,20 +471,21 @@ export default function DriverHome() {
       {data.offer && !data.ride && <OfferCard offer={data.offer} reload={reload} />}
       {data.ride && <ActiveRide ride={data.ride} reload={reload} position={position} />}
       {rate && <RatePassenger rideId={rate.id} name={rate.name} onDone={() => setRate(null)} />}
+      </div>
 
       {!data.ride && !data.offer && (
-        <>
-          <MapView className="h-64 overflow-hidden rounded-[28px] border border-line" ariaLabel="Sua posição" onPick={manual ? (p) => setPosition(p) : undefined} points={position ? [{ id: "me", kind: "me", ...position }] : []} />
+        <div className="space-y-4 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:sticky lg:top-24">
+          <MapView className="h-64 overflow-hidden rounded-[28px] border border-line lg:h-[calc(100svh-17rem)] lg:min-h-[420px]" ariaLabel="Sua posição" onPick={manual ? (p) => setPosition(p) : undefined} points={position ? [{ id: "me", kind: "me", ...position }] : []} />
           {data.manualLocationAllowed && (
             <label className="flex items-start gap-3 rounded-xl border border-dashed border-line p-3 text-sm">
               <input type="checkbox" name="manual" className="mt-0.5 size-5 accent-[var(--primary)]" checked={manual} onChange={(e) => setManual(e.target.checked)} />
               <span><strong>Modo de teste:</strong> marcar minha posição no mapa em vez de usar o GPS. Indisponível em produção.</span>
             </label>
           )}
-        </>
+        </div>
       )}
 
-      <div className={`grid grid-cols-2 gap-3 ${data.ride || data.offer ? "max-md:hidden" : ""}`}>
+      <div className={`grid grid-cols-2 gap-3 lg:col-start-1 lg:row-start-2 ${data.ride || data.offer ? "max-md:hidden" : ""}`}>
         <div className="rounded-[22px] border border-line p-4"><p className="text-sm text-muted">Saldo</p><p className="display num text-2xl">{brl(data.balanceCents)}</p></div>
         <div className="rounded-[22px] border border-line p-4"><p className="text-sm text-muted">Sua nota</p><p className="display num text-2xl">{data.rating ? data.rating.toFixed(1).replace(".", ",") : "—"}</p></div>
       </div>

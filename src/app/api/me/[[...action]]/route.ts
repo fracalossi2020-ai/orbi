@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { randomBytes } from "node:crypto";
@@ -6,6 +6,7 @@ import { getDb, schema as s, type Db } from "@/database";
 import { ApiError, audit, body, publicRoute, route } from "@/backend/api";
 import { cpfHmac, endSession, publicUser, revokeSessions } from "@/backend/auth";
 import { cancelScheduledRides } from "@/backend/rides";
+import { dropAllCards, dropCardsAtProvider } from "@/backend/card";
 import { cpfBlockUntil, deletionProblem, hasDriverHistory, shouldBlockCpf } from "@/shared/account-deletion";
 import { ACTIVE_STATUSES } from "@/shared/transitions";
 import { rideForExport } from "@/shared/account";
@@ -82,6 +83,7 @@ export const DELETE = route(async ({ req, user }) => {
   await requireReauth(user, await body(req, z.object(reauthFields)));
   const db = await getDb();
   const contactEmails = [user.email, user.pendingEmail].filter((e): e is string => Boolean(e));
+  let droppedCards: Awaited<ReturnType<typeof dropAllCards>> = { cards: [], customerIds: [] };
   const storedFiles = await db.transaction(async (tx) => {
     // Trava a conta: duas exclusões (ou uma exclusão e um saque) juntas passam uma de cada vez.
     await tx.select({ id: s.users.id }).from(s.users).where(eq(s.users.id, user.id)).for("update");
@@ -90,11 +92,15 @@ export const DELETE = route(async ({ req, user }) => {
     if (open.some((r) => ACTIVE_STATUSES.includes(r.status))) throw new ApiError(409, "Encerre a corrida em andamento antes de excluir a conta.");
     const [{ balance }] = await tx.select({ balance: sql<number>`coalesce(sum(${s.ledger.amountCents}),0)::int` }).from(s.ledger).where(eq(s.ledger.driverId, user.id));
     const [{ pending }] = await tx.select({ pending: sql<number>`count(*)::int` }).from(s.withdrawals).where(and(eq(s.withdrawals.driverId, user.id), eq(s.withdrawals.status, "requested")));
-    // Pix pendente no provedor: se a conta sumisse agora, a confirmação cairia numa conta anonimizada.
+    // Pix não resolvido (criando, pendente, falho, vencido ou em revisão): se a conta sumisse agora, a confirmação ou a regeneração cairia numa conta anonimizada.
     const [{ pixPending }] = await tx.select({ pixPending: sql<number>`count(*)::int` }).from(s.payments)
       .innerJoin(s.rides, eq(s.rides.id, s.payments.rideId))
-      .where(and(eq(s.payments.status, "pending"), eq(s.payments.provider, "mercadopago"), or(eq(s.rides.passengerId, user.id), eq(s.rides.driverId, user.id))));
-    const blocked = deletionProblem({ balanceCents: balance, openWithdrawals: pending, pendingPixPayments: pixPending });
+      .where(and(inArray(s.payments.status, ["creating", "pending", "failed", "expired", "review"]), eq(s.payments.provider, "mercadopago"), ne(s.payments.method, "card"), or(eq(s.rides.passengerId, user.id), eq(s.rides.driverId, user.id))));
+    const [{ cardOpen }] = await tx.select({ cardOpen: sql<number>`count(*)::int` }).from(s.payments)
+      .innerJoin(s.rides, eq(s.rides.id, s.payments.rideId))
+      .where(and(eq(s.payments.method, "card"), eq(s.payments.status, "reserved"), eq(s.rides.passengerId, user.id)));
+    const [{ debtOpen }] = await tx.select({ debtOpen: sql<number>`count(*)::int` }).from(s.passengerDebts).where(and(eq(s.passengerDebts.passengerId, user.id), eq(s.passengerDebts.status, "open")));
+    const blocked = deletionProblem({ balanceCents: balance, openWithdrawals: pending, pendingPixPayments: pixPending, openCardDebts: cardOpen + debtOpen });
     if (blocked) throw new ApiError(409, blocked);
 
     // Bloqueio do CPF (só o HMAC) para quem foi motorista com histórico REAL de motorista: corridas dirigidas ou lançamentos
@@ -129,6 +135,8 @@ export const DELETE = route(async ({ req, user }) => {
     for (const c of cars) await tx.update(s.vehicles).set({ plate: `EXC-${randomBytes(6).toString("hex").toUpperCase()}` }).where(eq(s.vehicles.id, c.id));
     // Endereços salvos e dados de quem viajou no lugar da conta também são pessoais.
     await tx.delete(s.savedPlaces).where(eq(s.savedPlaces.userId, user.id));
+    // Cartões guardados: saem do banco aqui e do provedor depois do commit.
+    droppedCards = await dropAllCards(tx as unknown as Db, user.id);
     await tx.update(s.rides).set({ riderName: null, riderPhone: null }).where(eq(s.rides.passengerId, user.id));
     // Documentos enviados (CNH, selfie, comprovantes): os registros saem do banco aqui e os arquivos do disco depois do commit.
     const docs = await tx.select({ storedName: s.documents.storedName }).from(s.documents).where(eq(s.documents.driverId, user.id));
@@ -143,6 +151,7 @@ export const DELETE = route(async ({ req, user }) => {
     return docs.map((d) => d.storedName);
   });
   await removeUploads(storedFiles);
+  await dropCardsAtProvider(droppedCards).catch(() => null);
   await audit(user.id, "privacy.delete", "user", user.id);
   await revokeSessions(user.id);
   await endSession();

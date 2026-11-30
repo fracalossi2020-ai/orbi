@@ -17,7 +17,10 @@ import { rateLimitDb } from "@/backend/rate-limit-db";
 import { alertAdmins } from "@/backend/access";
 import { userChangeNeedsStepUp } from "@/shared/step-up";
 import { emailDomainExists } from "@/backend/verify";
-import { cancelScheduledRides, notify, rideSummaries, staffCancelRide, staffCloseRide } from "@/backend/rides";
+import { cancelScheduledRides, notify, regeneratePix, staffResolveCardReview, rideSummaries, staffCancelRide, staffCloseRide, staffMarkPixPaid } from "@/backend/rides";
+import { STAFF_MANUAL_PAY_FROM, STAFF_REGENERATE_FROM } from "@/shared/pix-payment";
+import { cardSettings, staffMarkDebtPaid } from "@/backend/card";
+import { MAX_CARD_HOLD_DAYS, MAX_CARD_RISK_DAYS, MAX_CANCEL_FEE_CENTS } from "@/shared/card-payment";
 import { nextRideCursor, pageParams, ridesBefore, ridesOrder } from "@/backend/pagination";
 import { dayEndSp, dayLabelSp, dayStartSp } from "@/backend/sql-time";
 import { isIsoDay } from "@/shared/iso-day";
@@ -125,11 +128,25 @@ export const GET = route<P>(async ({ req, user, params }) => {
     case "payments": {
       assertCan(user, "payments", "read");
       const [payments, withdrawals] = await Promise.all([
-        db.select().from(s.payments).orderBy(desc(s.payments.createdAt)).limit(200),
+        // Sem o QR Code nem o copia e cola: a equipe vê situação, tentativa, prazo e o motivo, não o código de pagamento.
+        db.select({
+          id: s.payments.id, rideId: s.payments.rideId, method: s.payments.method, provider: s.payments.provider, status: s.payments.status, amountCents: s.payments.amountCents,
+          capturedCents: s.payments.capturedCents, cardBrand: s.payments.cardBrand, cardLast4: s.payments.cardLast4,
+          attempt: s.payments.attempt, expiresAt: s.payments.expiresAt, providerStatus: s.payments.providerStatus, paidVia: s.payments.paidVia, note: s.payments.note, createdAt: s.payments.createdAt,
+          passengerName: s.users.name,
+        }).from(s.payments).innerJoin(s.rides, eq(s.payments.rideId, s.rides.id)).innerJoin(s.users, eq(s.rides.passengerId, s.users.id))
+          // Pix com problema primeiro (falhou, venceu, em revisão ou preso criando), depois os mais recentes.
+          .orderBy(sql`case when ${s.payments.status} in ('failed','expired','review','creating','capture_failed') then 0 else 1 end`, desc(s.payments.createdAt)).limit(200),
         db.select({ w: s.withdrawals, name: s.users.name }).from(s.withdrawals).innerJoin(s.users, eq(s.withdrawals.driverId, s.users.id)).orderBy(desc(s.withdrawals.createdAt)).limit(200),
       ]);
+      // Dívidas de passageiros (cartão recusado, valor acima do reservado): abertas primeiro. Sem QR Code nem copia e cola.
+      const debts = await db.select({
+        id: s.passengerDebts.id, rideId: s.passengerDebts.rideId, amountCents: s.passengerDebts.amountCents, reason: s.passengerDebts.reason, status: s.passengerDebts.status,
+        paidVia: s.passengerDebts.paidVia, note: s.passengerDebts.note, pixStatus: s.passengerDebts.pixStatus, createdAt: s.passengerDebts.createdAt, paidAt: s.passengerDebts.paidAt, passengerName: s.users.name,
+      }).from(s.passengerDebts).innerJoin(s.users, eq(s.passengerDebts.passengerId, s.users.id))
+        .orderBy(sql`case when ${s.passengerDebts.status} = 'open' then 0 else 1 end`, desc(s.passengerDebts.createdAt)).limit(200);
       const settlements = await db.select({ x: s.debtSettlements, name: s.users.name }).from(s.debtSettlements).innerJoin(s.users, eq(s.debtSettlements.driverId, s.users.id)).orderBy(desc(s.debtSettlements.createdAt)).limit(200);
-      return { payments, withdrawals: withdrawals.map((r) => ({ ...r.w, driverName: r.name })), settlements: settlements.map((r) => ({ ...r.x, driverName: r.name })) };
+      return { payments, debts, withdrawals: withdrawals.map((r) => ({ ...r.w, driverName: r.name })), settlements: settlements.map((r) => ({ ...r.x, driverName: r.name })) };
     }
     case "emergencies": {
       assertCan(user, "tickets", "read");
@@ -173,7 +190,8 @@ export const GET = route<P>(async ({ req, user, params }) => {
         orbiPix: await orbiPix(db),
         schedule: await getSetting(db, "schedule", DEFAULT_SCHEDULE),
         support: await getSetting(db, "support", { whatsapp: "" }),
-        payments: await getSetting(db, "payments", DEFAULT_PAYMENT_RULES),
+        payments: { ...DEFAULT_PAYMENT_RULES, ...(await getSetting<Partial<typeof DEFAULT_PAYMENT_RULES>>(db, "payments", DEFAULT_PAYMENT_RULES)) },
+        card: await cardSettings(db),
         driverRules: await getSetting<Partial<DriverRules>>(db, "driverRules", DEFAULT_DRIVER_RULES).then(withDefaultRules),
       };
     }
@@ -189,6 +207,7 @@ const userStatusSchema = z.object({ status: z.enum(["active", "suspended"]) });
 const ticketSchema = z.object({ status: z.enum(["open", "in_progress", "closed"]).optional(), response: z.string().trim().max(4000).optional() });
 const emergencyReviewSchema = z.object({ note: z.string().trim().min(3, "Escreva uma nota sobre a análise.").max(2000) });
 const withdrawalSchema = z.object({ status: z.enum(["paid", "rejected"]) });
+const staffPixSchema = z.object({ reason: z.string().trim().min(5, "Explique o motivo (mínimo 5 letras).").max(300) });
 const settlementSchema = z.object({ status: z.enum(["confirmed", "rejected"]), reason: z.string().trim().max(300).optional() });
 // Resolver corrida presa: o motivo é obrigatório e vai para a auditoria. Encerrar cobra o valor estimado ou o informado (em centavos).
 const rideResolveSchema = z.object({ reason: z.string().trim().min(5, "Escreva o motivo (pelo menos 5 caracteres).").max(300), amountCents: z.number().int().positive().optional() });
@@ -206,8 +225,15 @@ const settingsSchema = z.object({
   debt: z.object({ limitCents: z.number().int().min(100, "O limite mínimo é R$ 1,00.").max(1_000_000) }).optional(),
   orbiPix: z.object({ key: z.string().trim().max(120), name: z.string().trim().max(80) }).optional(),
   schedule: z.object({ minLeadMin: z.number().int().min(0).max(1440), maxDays: z.number().int().min(1).max(60), searchLeadMin: z.number().int().min(0).max(120), maxPerPassenger: z.number().int().min(1).max(20) }).optional(),
-  // Formas de pagamento direto ao motorista que o passageiro pode escolher.
-  payments: z.object({ cash: z.boolean(), pix_driver: z.boolean(), card_machine: z.boolean() }).refine((v) => v.cash || v.pix_driver || v.card_machine, "Deixe pelo menos uma forma de pagamento ligada.").optional(),
+  // Formas de pagamento que o passageiro pode escolher. `pix`: Pix pelo app (desliga sem redeploy; o token continua necessário).
+  payments: z.object({ cash: z.boolean(), pix_driver: z.boolean(), card_machine: z.boolean(), pix: z.boolean().default(true), card: z.boolean().default(true) }).refine((v) => v.cash || v.pix_driver || v.card_machine || v.pix || v.card, "Deixe pelo menos uma forma de pagamento ligada.").optional(),
+  // Cartão pelo app: dias até o líquido da corrida ficar sacável e taxa de cancelamento (0 = sem taxa: a reserva é só cancelada).
+  // Só admin (a rota confere), sempre com step-up. holdDays nunca abaixo de 1 dia: prazo zero tira a proteção contra estorno e fraude.
+  card: z.object({
+    holdDays: z.number().int().min(1, "O prazo mínimo é 1 dia.").max(MAX_CARD_HOLD_DAYS), cancelFeeCents: z.number().int().min(0).max(MAX_CANCEL_FEE_CENTS),
+    failedHoldDays: z.number().int().min(1).max(MAX_CARD_RISK_DAYS).default(30), riskHoldDays: z.number().int().min(1).max(MAX_CARD_RISK_DAYS).default(30),
+    newDriverRides: z.number().int().min(0).max(500).default(20), pairMaxPerWeek: z.number().int().min(1).max(50).default(3),
+  }).optional(),
   // Requisitos do motorista (idade, habilitação, carro e documentos obrigatórios).
   driverRules: z.object({
     minAge: z.number().int().min(18, "A idade mínima legal para dirigir é 18 anos.").max(70),
@@ -227,7 +253,7 @@ const settingsSchema = z.object({
 export const POST = route<P>(async ({ req, user, session, params }) => {
   const db = await getDb();
   const [what, id, sub] = params.path;
-  if (["drivers", "documents", "vehicles", "users", "tickets", "emergencies", "withdrawals", "settlements", "rides", "pii"].includes(what)) requireUuid(id);
+  if (["drivers", "documents", "vehicles", "users", "tickets", "emergencies", "withdrawals", "settlements", "rides", "pii", "payments", "passenger-debts"].includes(what)) requireUuid(id);
   switch (what) {
     // "Revelar" CPF e CNH inteiros de uma conta (o atendente os vê mascarados na lista). Cada consulta fica na auditoria e tem limite por hora.
     case "pii": {
@@ -402,6 +428,46 @@ export const POST = route<P>(async ({ req, user, session, params }) => {
       await notify(db, row.driverId, v.status === "paid" ? "Saque pago" : "Saque recusado", `Valor: ${brl(row.amountCents)}`, "/motorista/ganhos");
       return { ok: true };
     }
+    // Pix pelo app: a equipe gera outra cobrança ou dá baixa (o passageiro pagou por fora). Motivo obrigatório, step-up e auditoria.
+    case "payments": {
+      assertCan(user, "payments", "write");
+      requireStepUp(session);
+      const [pay] = await db.select().from(s.payments).where(eq(s.payments.id, id));
+      if (!pay || pay.provider !== "mercadopago") throw new ApiError(404, "Pagamento não encontrado.");
+      // Cartão em revisão: a equipe aprova (vale como pago) ou estorna ao passageiro. Motivo obrigatório, step-up e auditoria.
+      if (pay.method === "card" && sub === "card-resolve") {
+        const r = await body(req, staffPixSchema.extend({ action: z.enum(["approve", "refund"]) }));
+        await staffResolveCardReview(id, r.action);
+        await audit(user.id, `payment.card_${r.action}`, "payment", id, { rideId: pay.rideId, amountCents: pay.amountCents, reason: r.reason });
+        return { ok: true };
+      }
+      const v = await body(req, staffPixSchema);
+      // Cartão: o motorista já foi creditado no fim da corrida; a baixa de quem ficou devendo é feita na dívida do passageiro.
+      if (pay.method === "card") throw new ApiError(409, "Pagamento no cartão: dê baixa na dívida do passageiro (em Dívidas de passageiros).");
+      if (sub === "regenerate") {
+        if (!STAFF_REGENERATE_FROM.includes(pay.status)) throw new ApiError(409, "Só dá para regerar cobrança falha, vencida, em revisão ou presa na criação.");
+        await regeneratePix(pay.rideId, "staff");
+        await audit(user.id, "payment.regenerate", "payment", id, { rideId: pay.rideId, from: pay.status, reason: v.reason });
+        return { ok: true };
+      }
+      if (sub === "manual-paid") {
+        if (!STAFF_MANUAL_PAY_FROM.includes(pay.status)) throw new ApiError(409, "Este pagamento não está em aberto.");
+        await staffMarkPixPaid(id, v.reason);
+        await audit(user.id, "payment.manual_paid", "payment", id, { rideId: pay.rideId, from: pay.status, amountCents: pay.amountCents, reason: v.reason });
+        return { ok: true };
+      }
+      throw new ApiError(404, "Ação desconhecida.");
+    }
+    // Dívida do passageiro (cartão recusado, valor acima do reservado): a equipe dá baixa quando o valor entrou por fora. Motivo, step-up e auditoria.
+    case "passenger-debts": {
+      assertCan(user, "payments", "write");
+      requireStepUp(session);
+      const v = await body(req, staffPixSchema);
+      if (sub !== "manual-paid") throw new ApiError(404, "Ação desconhecida.");
+      const done = await staffMarkDebtPaid(id, v.reason);
+      await audit(user.id, "debt.manual_paid", "passenger_debt", id, { rideId: done.rideId, amountCents: done.amountCents, reason: v.reason });
+      return { ok: true };
+    }
     case "settlements": {
       assertCan(user, "payments", "write");
       requireStepUp(session);
@@ -419,6 +485,7 @@ export const POST = route<P>(async ({ req, user, session, params }) => {
       assertCan(user, "settings", "write");
       requireStepUp(session);
       const v = await body(req, settingsSchema);
+      if (v.card && user.role !== "admin") throw new ApiError(403, "Só um administrador altera as regras do cartão.");
       // Antes e depois de cada configuração mudada (limites, pesos, chave Pix da Orbi, formas de pagamento).
       const before: Record<string, unknown> = {}, after: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(v)) {

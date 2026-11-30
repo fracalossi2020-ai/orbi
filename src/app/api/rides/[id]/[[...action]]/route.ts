@@ -8,7 +8,8 @@ import { ApiError, audit, body, requireUuid, route } from "@/backend/api";
 import { publish, userChannel } from "@/backend/bus";
 import { raiseEmergency } from "@/backend/emergency";
 import { parseSosPoint, sosProblem } from "@/shared/emergency";
-import { cancelRide, completeTrip, markArrived, rateRide, refreshPayment, rideView, startTrip } from "@/backend/rides";
+import { cancelRide, completeTrip, markArrived, rateRide, refreshPayment, regeneratePix, rideView, startTrip } from "@/backend/rides";
+import { PIX_READ_MIN_INTERVAL_MS, PIX_READ_TIMEOUT_MS } from "@/shared/pix-payment";
 import { checkRateLimit } from "@/backend/auth";
 import { fileHeaders } from "@/backend/security";
 import { ACTIVE_STATUSES, showsDriverLocation } from "@/shared/transitions";
@@ -28,7 +29,12 @@ export const GET = route<P>(async ({ user, params }) => {
   const { ride, as } = await loadOwned(params.id, user.id);
   const action = params.action?.[0];
   if (!action) {
-    if (ride.status === "completed" && ride.paymentStatus === "pending") await refreshPayment(ride.id).catch(() => null);
+    // Leitura não martela o provedor: no máximo uma consulta a cada 15 s por corrida, com timeout curto. O resto é do poller.
+    if (ride.status === "completed" && ride.paymentStatus === "pending") {
+      await refreshPayment(ride.id, { timeoutMs: PIX_READ_TIMEOUT_MS, minIntervalMs: PIX_READ_MIN_INTERVAL_MS }).catch(() => null);
+      const [fresh] = await (await getDb()).select().from(s.rides).where(eq(s.rides.id, ride.id));
+      return rideView(fresh ?? ride, as);
+    }
     return rideView(ride, as);
   }
   // A foto do motorista só vale para o passageiro enquanto a corrida está ativa (mesma regra da posição).
@@ -59,6 +65,15 @@ export const POST = route<P>(async ({ req, user, params }) => {
       const v = await body(req, cancelSchema);
       await audit(user.id, "ride.cancel", "ride", ride.id, { reason: v.reason });
       return cancelRide(ride.id, user.id, v.reason);
+    }
+    // Passageiro pede outro Pix depois de falha ou vencimento (nova tentativa, nova chave de idempotência).
+    case "pix": {
+      if (as !== "passenger") throw new ApiError(403, "Só o passageiro gera o Pix da corrida.");
+      if (!checkRateLimit(`pix:${user.id}`, 10, 60 * 60_000)) throw new ApiError(429, "Muitas tentativas de gerar Pix. Aguarde um pouco.");
+      await regeneratePix(ride.id, "passenger");
+      await audit(user.id, "payment.regenerate", "ride", ride.id, { by: "passenger" });
+      const [fresh] = await db.select().from(s.rides).where(eq(s.rides.id, ride.id));
+      return rideView(fresh, "passenger");
     }
     case "arrive": return markArrived(ride.id, user.id);
     case "start": return startTrip(ride.id, user.id);

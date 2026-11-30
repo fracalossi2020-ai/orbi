@@ -7,10 +7,10 @@ import { brl } from "@/shared/pricing";
 import { useReauth } from "@/frontend/components/app/Reauth";
 
 type Finance = {
-  balanceCents: number; minWithdrawalCents: number;
+  balanceCents: number; heldCents: number; availableCents: number; minWithdrawalCents: number;
   debt: { cents: number; limitCents: number; level: "ok" | "warn" | "blocked"; pix: { key: string; name: string }; pending: { amountCents: number; createdAt: string } | null; last: { rejectReason: string | null } | null };
   summary: { rides: number; grossCents: number; commissionCents: number; netCents: number; distanceM: number };
-  entries: { id: string; description: string; amountCents: number; createdAt: string; type: string }[];
+  entries: { id: string; description: string; amountCents: number; createdAt: string; type: string; availableAt: string | null }[];
   withdrawals: { id: string; amountCents: number; status: string; createdAt: string; pixKey: string }[];
 };
 const PERIODS = [["day", "Hoje"], ["week", "Semana"], ["month", "Mês"]] as const;
@@ -79,6 +79,13 @@ export default function Ganhos() {
 
       <section className="card mt-4 p-5">
         <div className="flex items-baseline justify-between"><h2 className="display text-xl">Saldo</h2><p className={`display num text-3xl ${data.balanceCents < 0 ? "text-danger" : ""}`} data-testid="balance">{brl(data.balanceCents)}</p></div>
+        {data.heldCents > 0 && (
+          <dl className="mt-3 grid grid-cols-2 gap-2 text-sm" data-testid="balance-split">
+            <div className="rounded-xl bg-surface-2 p-3"><dt className="text-muted">Disponível</dt><dd className="num text-lg font-semibold" data-testid="balance-available">{brl(data.availableCents)}</dd></div>
+            <div className="rounded-xl bg-surface-2 p-3"><dt className="text-muted">A liberar</dt><dd className="num text-lg font-semibold" data-testid="balance-held">{brl(data.heldCents)}</dd></div>
+          </dl>
+        )}
+        {data.heldCents > 0 && <p className="mt-2 text-xs text-muted">Corridas pagas no cartão ficam &quot;a liberar&quot; por alguns dias antes de poderem ser sacadas. O saque usa só o disponível.</p>}
         {data.balanceCents < 0 && <div className="mt-2"><Note tone="warn">Saldo negativo vem da parte da Orbi nas corridas em dinheiro. As próximas corridas digitais abatem esse valor.</Note></div>}
         <form className="mt-4 grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end" onSubmit={(e) => { e.preventDefault(); run(async () => {
           await api("/api/driver/withdrawals", { body: { amountCents: Math.round(Number(amount.replace(",", ".")) * 100), ...reauth.payload } });
@@ -103,7 +110,7 @@ export default function Ganhos() {
         <ul className="card divide-y divide-line">
           {data.entries.map((e) => (
             <li key={e.id} className="flex items-start justify-between gap-3 p-4">
-              <span><span className="block text-sm font-medium">{e.description}</span><span className="text-xs text-muted">{dateTime(e.createdAt)}</span></span>
+              <span><span className="block text-sm font-medium">{e.description}</span><span className="text-xs text-muted">{dateTime(e.createdAt)}{e.availableAt && new Date(e.availableAt) > new Date() ? ` · libera em ${new Date(e.availableAt).toLocaleDateString("pt-BR")}` : ""}</span></span>
               <span className={`num font-semibold whitespace-nowrap ${e.amountCents < 0 ? "text-danger" : "text-ok"}`}>{e.amountCents > 0 ? "+" : ""}{brl(e.amountCents)}</span>
             </li>
           ))}

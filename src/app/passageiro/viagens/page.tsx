@@ -57,7 +57,7 @@ export default function Viagens() {
       {loading && !data ? <Spinner /> : (
         <>
           {done.length > 0 && (
-            <div className="grid grid-cols-3 gap-2" aria-label="Resumo">
+            <div className="grid grid-cols-3 gap-2 lg:max-w-2xl lg:gap-4" aria-label="Resumo">
               {([["Viagens", String(done.length)], ["Distância", km(distance)], ["Total gasto", brl(spent)]] as const).map(([k, v]) => (
                 <div key={k} className="rounded-[20px] bg-surface-2 p-3"><p className="text-xs text-muted">{k}</p><p className="num mt-0.5 truncate font-bold">{v}</p></div>
               ))}
@@ -67,7 +67,7 @@ export default function Viagens() {
           {scheduled.length > 0 && (
             <section aria-labelledby="agendadas" className="space-y-3">
               <h2 id="agendadas" className="text-lg font-bold">Agendadas</h2>
-              <ul className="space-y-3">
+              <ul className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0">
                 {scheduled.map((r) => (
                   <li key={r.id} className="flex gap-3 rounded-[24px] bg-brand-solid p-4 text-white" data-testid="scheduled-ride">
                     <IconGlyph name="calendar" size={44} tone="glass" />
@@ -103,7 +103,7 @@ export default function Viagens() {
                 {filter === "todas" && <Link href="/passageiro?pedir=1" className="btn btn-primary mt-4">Pedir uma viagem</Link>}
               </div>
             ) : (
-              <ul className="space-y-3">
+              <ul className="space-y-3 lg:grid lg:grid-cols-2 lg:gap-4 lg:space-y-0">
                 {past.map((r) => {
                   const at = r.scheduledFor ?? r.createdAt;
                   return (

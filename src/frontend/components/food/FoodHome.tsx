@@ -11,10 +11,10 @@ import { FoodArt } from "@/frontend/components/food/parts";
 import { asset } from "@/frontend/lib/site-mode";
 import { categoryThumb } from "@/shared/food/photos";
 import { useFoodAccount, useFoodCity } from "@/frontend/lib/food-context";
-import { useFoodState, useNow, type FoodState } from "@/frontend/lib/food-storage";
+import { configOf, useFoodState, useNow, type FoodState } from "@/frontend/lib/food-storage";
 import { activeFilterCount, filterStores, NO_FILTERS, SORT_LABEL, type FoodFilters, type FoodMode, type FoodSort } from "@/shared/food/catalog";
 import { categoryLabel, cityName, FOOD_CATEGORIES, FOOD_CITIES, FOOD_STORES, promoOf, ratingOf } from "@/shared/food/demo-data";
-import { brasiliaMinutes, isOpenAt } from "@/shared/food/hours";
+import { storeStatus } from "@/shared/food/store-status";
 import { isFinal, simulatedStatus, STATUS_LABEL } from "@/shared/food/order-state";
 import { itemCount } from "@/shared/food/pricing";
 import type { FoodCityId, FoodStore } from "@/shared/food/types";
@@ -132,10 +132,10 @@ function CityPrompt({ current, found, onAnswer }: { current: FoodCityId; found: 
 function FeaturedCard({ s, open, fav, onFav }: { s: FoodStore; open: boolean | null; fav: boolean; onFav: () => void }) {
   const promo = promoOf(s);
   return (
-    <li className="relative w-[70%] max-w-[260px] shrink-0 snap-start">
+    <li className="relative w-[70%] max-w-[260px] shrink-0 snap-start lg:w-auto lg:max-w-none">
       <Link href={`/passageiro/food/${s.id}`} className="block">
         <span className="relative block">
-          <FoodArt store={s} className="h-32 w-full rounded-2xl" />
+          <FoodArt store={s} className="h-32 w-full rounded-2xl lg:h-40" />
           {promo && <span className="absolute top-2.5 left-2.5 rounded-md bg-[#0A3BFF] px-1.5 py-0.5 text-[11px] font-bold text-white">{promo}</span>}
           {open === false && <span className="absolute bottom-2.5 left-2.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-semibold text-white">Fechada</span>}
         </span>
@@ -152,7 +152,7 @@ function FeaturedCard({ s, open, fav, onFav }: { s: FoodStore; open: boolean | n
 function StoreRow({ s, open, fav, onFav }: { s: FoodStore; open: boolean | null; fav: boolean; onFav: () => void }) {
   const promo = promoOf(s);
   return (
-    <li className="relative">
+    <li className="relative lg:rounded-2xl lg:px-3 lg:shadow-[inset_0_0_0_1px_var(--line)] lg:transition-colors lg:hover:bg-surface-2">
       <Link href={`/passageiro/food/${s.id}`} className="flex gap-3 py-3 pr-9">
         <span className="relative shrink-0">
           <FoodArt store={s} compact className="size-20 rounded-2xl" />
@@ -167,7 +167,7 @@ function StoreRow({ s, open, fav, onFav }: { s: FoodStore; open: boolean | null;
           </span>
         </span>
       </Link>
-      <HeartButton on={fav} onToggle={onFav} label={s.name} className="absolute top-2 right-[-6px]" />
+      <HeartButton on={fav} onToggle={onFav} label={s.name} className="absolute top-2 right-[-6px] lg:right-1" />
     </li>
   );
 }
@@ -187,9 +187,8 @@ export function FoodHome() {
 
   const openIds = useMemo(() => {
     if (!now) return null;
-    const m = brasiliaMinutes(new Date(now));
-    return new Set(FOOD_STORES.filter((s) => isOpenAt(state?.turns[s.id] ?? s.turns, m)).map((s) => s.id));
-  }, [now, state?.turns]);
+    return new Set(FOOD_STORES.filter((s) => storeStatus(configOf(state, s), now).state === "open").map((s) => s.id));
+  }, [now, state]);
   const stores = useMemo(() => filterStores(FOOD_STORES, city, q, f, openIds), [city, q, f, openIds]);
   const featured = useMemo(() => FOOD_STORES.filter((s) => s.city === city && promoOf(s)).sort((a, b) => ratingOf(b) - ratingOf(a)).slice(0, 6), [city]);
   const openOf = (s: FoodStore) => (openIds ? openIds.has(s.id) : null);
@@ -230,7 +229,7 @@ export function FoodHome() {
         </Link>
       )}
 
-      <div className="relative">
+      <div className="relative lg:max-w-2xl">
         <FoodIcon name="search" size={20} className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2 text-muted" />
         <input type="search" className="input h-12 w-full" style={{ paddingLeft: "2.75rem", paddingRight: "3.25rem" }} placeholder="Buscar loja ou prato" aria-label="Buscar loja ou prato" value={q} onChange={(e) => setQ(e.target.value)} />
         <button type="button" onClick={() => setSheet("filters")} aria-haspopup="dialog" aria-label={nFilters ? `Filtros, ${nFilters} ativos` : "Filtros"} data-testid="food-filters"
@@ -242,7 +241,7 @@ export function FoodHome() {
 
       {!filtering && <BannerCarousel />}
 
-      <div role="group" aria-label="Categorias" className="-mx-4 flex gap-1 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div role="group" aria-label="Categorias" className="-mx-4 flex gap-1 overflow-x-auto px-4 pb-1 lg:mx-0 lg:px-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {FOOD_CATEGORIES.map((k) => {
           const on = f.category === k.id;
           return (
@@ -260,7 +259,7 @@ export function FoodHome() {
       {!filtering && featured.length > 0 && (
         <section aria-label="Destaques" className="space-y-3">
           <h2 className={SECTION}>Destaques</h2>
-          <ul className="-mx-4 flex snap-x scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <ul className="-mx-4 flex snap-x scroll-px-4 gap-3 overflow-x-auto px-4 pb-1 [scrollbar-width:none] lg:mx-0 lg:grid lg:grid-cols-3 lg:gap-4 lg:overflow-visible lg:px-0 [&::-webkit-scrollbar]:hidden">
             {featured.map((s) => <FeaturedCard key={s.id} s={s} open={openOf(s)} fav={isFav(s.id)} onFav={() => toggleFav(s.id)} />)}
           </ul>
         </section>
@@ -277,7 +276,7 @@ export function FoodHome() {
             {nFilters > 0 && <button type="button" className="mt-3 block min-h-11 w-full font-semibold text-brand" onClick={() => setF(NO_FILTERS)}>Limpar filtros</button>}
           </Empty>
         ) : (
-          <ul className="divide-y divide-line">
+          <ul className="divide-y divide-line lg:grid lg:grid-cols-2 lg:gap-4 lg:divide-y-0 xl:grid-cols-3">
             {stores.map((s) => <StoreRow key={s.id} s={s} open={openOf(s)} fav={isFav(s.id)} onFav={() => toggleFav(s.id)} />)}
           </ul>
         )}

@@ -4,6 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { Icon } from "@/frontend/components/Icon";
 import { OrbiMark } from "@/frontend/components/OrbiMark";
+import { Wordmark } from "@/frontend/components/app/Wordmark";
 import { api, ErrorNote, Note, ThemeToggle, useAction } from "@/frontend/components/ui";
 import { useBotGuard } from "@/frontend/components/BotGuard";
 import { skipNextSplash } from "@/frontend/lib/splash";
@@ -566,11 +567,24 @@ function Flow() {
 
   const welcome = step === "welcome";
   return (
-    // Fundo azul bem claro com esferas de vidro; uma coluna centralizada, no celular e no computador.
-    <div className="auth-glass relative flex min-h-svh flex-col overflow-hidden">
-      <span aria-hidden="true" className="ag-sphere -top-24 -left-24 size-60" />
+    // Celular: fundo azul bem claro com esferas de vidro e uma coluna centralizada.
+    // Computador (lg+): duas metades, painel azul da marca à esquerda e o formulário (420 px) à direita.
+    <div className="auth-glass relative flex min-h-svh flex-col overflow-hidden lg:flex-row">
+      <aside aria-hidden="true" className="relative hidden overflow-hidden text-white lg:flex lg:w-1/2 lg:flex-col lg:justify-between lg:p-14 xl:p-20" style={{ background: "linear-gradient(150deg, #0A2FD6 0%, #0356C5 55%, #0B6BFF 100%)" }}>
+        <span className="pointer-events-none absolute -right-40 top-1/4 size-[560px] rounded-full border border-white/15" />
+        <span className="pointer-events-none absolute -right-16 top-[38%] size-[340px] rounded-full border border-white/20" />
+        <span className="pointer-events-none absolute -bottom-32 -left-24 size-[420px] rounded-full bg-white/[.06]" />
+        <Wordmark className="relative text-5xl" />
+        <div className="relative max-w-md">
+          <p className="display text-5xl leading-[1.05] xl:text-6xl">Mais que uma corrida.</p>
+          <p className="mt-5 text-lg text-white/85">Peça sua viagem em segundos ou dirija com ganho claro antes de aceitar. Uma conta só, do jeito que você usa.</p>
+        </div>
+        <span />
+      </aside>
+      <div className="relative flex min-h-svh flex-1 flex-col overflow-hidden lg:min-w-0">
+      <span aria-hidden="true" className="ag-sphere -top-24 -left-24 size-60 lg:hidden" />
       <span aria-hidden="true" className="ag-sphere top-[21%] -right-14 size-28" />
-      <span aria-hidden="true" className="ag-sphere -bottom-24 -left-20 size-52" />
+      <span aria-hidden="true" className="ag-sphere -bottom-24 -left-20 size-52 lg:hidden" />
       <span aria-hidden="true" className="ag-sphere -right-28 -bottom-28 size-72" />
       <header className="relative z-10 flex items-center justify-between px-4 pt-[max(1rem,env(safe-area-inset-top))]">
         <span />
@@ -589,10 +603,11 @@ function Flow() {
         </div>
       </main>
       {welcome && (
-        <p aria-hidden="true" className="pointer-events-none absolute right-5 bottom-5 z-10 hidden text-[10px] leading-[1.35] font-semibold tracking-[.2em] text-[#536071] uppercase sm:block [[data-theme=dark]_&]:text-[#95A2B6]">
+        <p aria-hidden="true" className="pointer-events-none absolute right-5 bottom-5 z-10 hidden text-[10px] lg:!hidden leading-[1.35] font-semibold tracking-[.2em] text-[#536071] uppercase sm:block [[data-theme=dark]_&]:text-[#95A2B6]">
           Mais<br />que uma<br />corrida<span className="mt-1.5 block h-px w-5 bg-current" />
         </p>
       )}
+      </div>
     </div>
   );
 }

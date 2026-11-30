@@ -1,3 +1,4 @@
-import { ShopPanel } from "@/frontend/components/food/ShopPanel";
+import { redirect } from "next/navigation";
 
-export default function Page() { return <ShopPanel />; }
+/** O painel da loja virou o painel do vendedor em /parceiro. */
+export default function Page() { redirect("/parceiro"); }

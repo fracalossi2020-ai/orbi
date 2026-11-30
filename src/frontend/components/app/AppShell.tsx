@@ -109,6 +109,8 @@ export function AppShell({ nav, title, children, flush, topNav = false, backExce
     if (!back) return;
     if (prev.current === back) router.back(); else router.push(back);
   };
+  // Computador: as abas principais usam uma largura única de 1200 px; subtelas de leitura (loja, carrinho, "Quero dirigir") ficam mais estreitas.
+  const wideMain = topNav && !path.startsWith("/passageiro/food/") && !path.startsWith("/passageiro/dirigir");
   const logout = async () => { await api("/api/auth/logout", { body: {} }); skipNextSplash(); window.location.href = "/entrar"; };
   return (
     <div className={`flex min-h-svh flex-col bg-bg [--nav-h:calc(4rem+env(safe-area-inset-bottom))] ${topNav ? "" : "md:flex-row"}`}>
@@ -154,7 +156,7 @@ export function AppShell({ nav, title, children, flush, topNav = false, backExce
           </div>
         </header>
         <OfflineBanner />
-        <main className={`flex-1 ${flush ? "" : "mx-auto w-full max-w-4xl p-4 pb-[calc(var(--nav-h)+1.5rem)] md:p-8"}`}>{children}</main>
+        <main className={`flex-1 ${flush ? "" : `mx-auto w-full max-w-4xl p-4 pb-[calc(var(--nav-h)+1.5rem)] md:p-8 ${wideMain ? "lg:max-w-[1200px] lg:px-10 lg:pb-12" : ""}`}`}>{children}</main>
       </div>
 
       {/* Barra de baixo flutuante: o item ativo ganha o ícone cheio e uma pílula tonal, sem mudar de tamanho; os outros ficam com a cor apagada (não cinza). */}

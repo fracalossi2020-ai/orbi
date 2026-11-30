@@ -30,7 +30,7 @@ export function Shortcuts({ places, recent, onPick }: { places: SavedPlace[] | n
   const recents = recent.filter((r) => !savedKeys.has(`${r.lat.toFixed(4)},${r.lng.toFixed(4)}`)).slice(0, 3);
   return (
     <div className="space-y-2" data-testid="shortcuts">
-      <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none]">
+      <div className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none] lg:flex-wrap lg:overflow-visible">
         {[{ kind: "home" as const, saved: home, name: "Casa" }, { kind: "work" as const, saved: work, name: "Trabalho" }].map(({ kind, saved, name }) => saved ? (
           <button key={kind} type="button" onClick={() => onPick(toPlace(saved))} className="flex min-h-11 shrink-0 items-center gap-2 rounded-full bg-surface-2 py-1.5 pr-4 pl-1.5 text-sm font-semibold hover:bg-[color-mix(in_srgb,var(--primary)_12%,var(--surface-2))]">
             <span className="grid size-8 place-items-center rounded-full bg-primary text-on-primary"><Icon name={KIND_ICON[kind]} size={16} weight="fill" /></span>{name}

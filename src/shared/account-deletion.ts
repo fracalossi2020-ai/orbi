@@ -3,12 +3,14 @@
 export const CPF_BLOCK_DAYS = 180;
 export const cpfBlockUntil = (now = new Date()) => new Date(now.getTime() + CPF_BLOCK_DAYS * 86400_000);
 
-export type DeletionState = { balanceCents: number; openWithdrawals: number; pendingPixPayments?: number };
+export type DeletionState = { balanceCents: number; openWithdrawals: number; pendingPixPayments?: number; openCardDebts?: number };
 
 /** null quando pode excluir; senão a mensagem do 409. Saldo negativo é dívida com a Orbi e também bloqueia. */
 export function deletionProblem(s: DeletionState): string | null {
   // Pix ainda aberto no provedor: se a conta sumisse agora, o pagamento (ou o crédito do motorista) ficaria sem dono.
   if ((s.pendingPixPayments ?? 0) > 0) return "Há um pagamento Pix aguardando confirmação. Conclua ou aguarde a confirmação do pagamento antes de excluir a conta.";
+  // Cartão: reserva ainda aberta ou valor em aberto (dívida): a cobrança ficaria sem dono.
+  if ((s.openCardDebts ?? 0) > 0) return "Há uma cobrança no cartão em aberto (reserva ou valor a pagar). Quite ou aguarde a conclusão antes de excluir a conta.";
   if (s.openWithdrawals > 0) return "Acerte seu saldo antes de excluir a conta: há um saque aguardando pagamento.";
   if (s.balanceCents !== 0) return "Acerte seu saldo antes de excluir a conta: saque o que tem a receber ou quite o que deve à Orbi.";
   return null;

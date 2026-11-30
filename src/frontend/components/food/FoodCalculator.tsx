@@ -19,9 +19,9 @@ function breakdown(r: CalcRow) {
  * A conta é pura (shared/food/calculator.ts); a comissão da Orbi vem da tabela de comissões e a do mercado da referência de nov/2026.
  * Usada no painel da loja e no admin.
  */
-export function FoodCalculator() {
-  const [orders, setOrders] = useState("300");
-  const [ticket, setTicket] = useState("45,00");
+export function FoodCalculator({ initialOrders = 300, initialTicketCents = 4500 }: { initialOrders?: number; initialTicketCents?: number } = {}) {
+  const [orders, setOrders] = useState(String(initialOrders));
+  const [ticket, setTicket] = useState((initialTicketCents / 100).toLocaleString("pt-BR", { minimumFractionDigits: 2, useGrouping: false }));
 
   const o = Number(orders.replace(/\D/g, ""));
   const t = parseReais(ticket);

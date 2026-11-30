@@ -19,6 +19,8 @@ export const users = pgTable("users", {
   pendingEmail: text("pending_email"),
   // CPF do titular, só dígitos. Pedido no cadastro; contas antigas e da equipe ficam sem.
   cpf: text("cpf").unique(),
+  // Cliente do Mercado Pago desta conta (cartões guardados): um por usuário, criado com external_reference = id do usuário. Nunca buscado por e-mail.
+  mpCustomerId: text("mp_customer_id"),
   passwordHash: text("password_hash").notNull(),
   role: roleEnum("role").notNull().default("passenger"),
   status: text("status").notNull().default("active"), // active | suspended | deleted
@@ -340,11 +342,27 @@ export const payments = pgTable("payments", {
   id: id(),
   rideId: uuid("ride_id").notNull().references(() => rides.id),
   method: paymentMethodEnum("method").notNull(),
-  provider: text("provider").notNull(), // manual | mercadopago
+  provider: text("provider").notNull(), // manual | mercadopago | orbi (total zero, sem provedor)
+  // creating (gravada na transação, ainda sem cobrança no provedor) | pending | paid | failed | expired | refunded | review
   status: text("status").notNull().default("pending"),
   amountCents: integer("amount_cents").notNull(),
   externalId: text("external_id"),
   pixCopyPaste: text("pix_copy_paste"),
+  // Pix pelo app: QR Code em imagem (base64), validade, tentativa (chave de idempotência ride-<id>-<tentativa>) e acompanhamento.
+  pixQrBase64: text("pix_qr_base64"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  attempt: integer("attempt").notNull().default(1),
+  providerStatus: text("provider_status"), // último status cru do provedor (avisa a equipe quando muda para algo inesperado)
+  lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+  paidVia: text("paid_via"), // provider | manual (baixa da equipe) | orbi (total zero)
+  note: text("note"), // motivo da falha ou da revisão (sem dados pessoais)
+  // Cartão pelo app: amountCents é o RESERVADO (capture=false); capturedCents o que foi cobrado de fato. Só bandeira e final do cartão.
+  capturedCents: integer("captured_cents"),
+  cardBrand: text("card_brand"),
+  cardLast4: text("card_last4"),
+  // Cartão salvo usado na reserva (sem chave estrangeira: o cartão pode ser removido depois) e quanto o provedor já devolveu (estorno parcial).
+  savedCardId: uuid("saved_card_id"),
+  refundedCents: integer("refunded_cents").notNull().default(0),
   createdAt: createdAt(),
 }, (t) => [uniqueIndex("payments_ride").on(t.rideId), index("payments_status_provider").on(t.status, t.provider)]);
 
@@ -353,14 +371,20 @@ export const ledger = pgTable("ledger", {
   id: id(),
   driverId: uuid("driver_id").notNull().references(() => users.id),
   rideId: uuid("ride_id").references(() => rides.id),
-  type: text("type").notNull(), // ride_net | cash_due | withdrawal | withdrawal_reversal | bonus | adjustment | plan | debt_settlement
+  type: text("type").notNull(), // ride_net | cash_due | withdrawal | withdrawal_reversal | bonus | adjustment | plan | debt_settlement | payment_reversal
   amountCents: integer("amount_cents").notNull(),
   description: text("description").notNull(),
+  // Corrida paga no cartão: o líquido só fica sacável a partir daqui ("a liberar" até lá). Nulo = disponível na hora.
+  availableAt: timestamp("available_at", { withTimezone: true }),
+  // Prazo original do crédito (padrão ou de risco): quando um prazo de captura recusada/revisão termina, o crédito volta a este, nunca abaixo.
+  baseAvailableAt: timestamp("base_available_at", { withTimezone: true }),
   createdAt: createdAt(),
 }, (t) => [
   index("ledger_driver").on(t.driverId),
   // Uma liquidação por corrida: o lançamento do líquido (ou da comissão a acertar) não se repete. Bônus pode haver mais de um.
   uniqueIndex("ledger_ride_settle").on(t.rideId, t.type).where(sql`${t.type} in ('ride_net', 'cash_due')`),
+  // Estorno ou chargeback do Pix: um ajuste negativo por corrida, nunca dois.
+  uniqueIndex("ledger_ride_reversal").on(t.rideId).where(sql`${t.type} = 'payment_reversal'`),
 ]);
 
 export const withdrawals = pgTable("withdrawals", {
@@ -532,3 +556,47 @@ export const debtSettlements = pgTable("debt_settlements", {
   // No máximo um pedido pendente por motorista.
   uniqueIndex("debt_settlements_one_pending").on(t.driverId).where(sql`${t.status} = 'pending'`),
 ]);
+
+// Cartões guardados pelo passageiro (no máximo 2). Só ids do Mercado Pago, bandeira, final e validade: nunca o número.
+export const savedCards = pgTable("saved_cards", {
+  id: id(),
+  userId: uuid("user_id").notNull().references(() => users.id),
+  mpCustomerId: text("mp_customer_id").notNull(),
+  mpCardId: text("mp_card_id").notNull(),
+  brand: text("brand").notNull(),
+  last4: text("last4").notNull(),
+  expMonth: integer("exp_month"),
+  expYear: integer("exp_year"),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex("saved_cards_user_card").on(t.userId, t.mpCardId), index("saved_cards_user").on(t.userId)]);
+
+// Tentativas de cartão (recusada ou aprovada): 5 recusas seguidas em 24 h bloqueiam cartão novo.
+export const cardEvents = pgTable("card_events", {
+  id: id(),
+  userId: uuid("user_id").notNull().references(() => users.id),
+  kind: text("kind").notNull(), // declined | approved
+  detail: text("detail"),
+  createdAt: createdAt(),
+}, (t) => [index("card_events_user").on(t.userId, t.createdAt)]);
+
+// Dívida do passageiro: captura recusada, valor acima do reservado ou taxa de cancelamento não cobrada. Bloqueia novo pedido até quitar
+// (Pix pelo app, ou baixa manual da equipe). O motorista já foi pago: a Orbi absorveu.
+export const passengerDebts = pgTable("passenger_debts", {
+  id: id(),
+  passengerId: uuid("passenger_id").notNull().references(() => users.id),
+  rideId: uuid("ride_id").notNull().references(() => rides.id),
+  amountCents: integer("amount_cents").notNull(),
+  reason: text("reason").notNull(), // capture_failed | over_reserve | cancel_fee
+  status: text("status").notNull().default("open"), // open | paid
+  paidVia: text("paid_via"), // pix | manual
+  note: text("note"),
+  pixAttempt: integer("pix_attempt").notNull().default(0),
+  pixExternalId: text("pix_external_id"),
+  pixStatus: text("pix_status"), // pending | paid | failed | expired
+  pixCopyPaste: text("pix_copy_paste"),
+  pixQrBase64: text("pix_qr_base64"),
+  pixExpiresAt: timestamp("pix_expires_at", { withTimezone: true }),
+  lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+  paidAt: timestamp("paid_at", { withTimezone: true }),
+  createdAt: createdAt(),
+}, (t) => [uniqueIndex("passenger_debts_ride").on(t.rideId), index("passenger_debts_passenger").on(t.passengerId, t.status)]);

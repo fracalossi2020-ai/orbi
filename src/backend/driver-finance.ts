@@ -22,13 +22,22 @@ async function balanceIn(tx: Tx, driverId: string) {
   return total;
 }
 
+/** A liberar (cartão dentro do prazo), lido dentro da transação. */
+async function heldIn(tx: Tx, driverId: string) {
+  const [{ held }] = await tx.select({ held: sql<number>`coalesce(sum(${s.ledger.amountCents}),0)::int` }).from(s.ledger)
+    .where(and(eq(s.ledger.driverId, driverId), sql`${s.ledger.amountCents} > 0`, sql`${s.ledger.availableAt} > now()`));
+  return held;
+}
+
 /** Pede um saque: confere o saldo e lança o débito na mesma transação, com o motorista travado. */
 export async function requestWithdrawal(driverId: string, v: { amountCents: number; pixKey: string }, minCents: number) {
   const db = await getDb();
   return db.transaction(async (tx) => {
     await lockDriver(tx, driverId);
     if (v.amountCents < minCents) throw new ApiError(400, "Valor abaixo do mínimo para saque.");
-    if (v.amountCents > (await balanceIn(tx, driverId))) throw new ApiError(409, "Saldo insuficiente.");
+    // Só o disponível sai: o líquido de corridas no cartão fica "a liberar" pelo prazo de card.holdDays.
+    const available = (await balanceIn(tx, driverId)) - (await heldIn(tx, driverId));
+    if (v.amountCents > available) throw new ApiError(409, "Saldo insuficiente.");
     const [row] = await tx.insert(s.withdrawals).values({ driverId, ...v }).returning();
     await tx.insert(s.ledger).values({ driverId, type: "withdrawal", amountCents: -v.amountCents, description: "Saque solicitado" });
     return row;
@@ -81,7 +90,8 @@ export async function requestSettlement(driverId: string, v: { amountCents: numb
   const db = await getDb();
   return db.transaction(async (tx) => {
     await lockDriver(tx, driverId);
-    const problem = settlementProblem(v.amountCents, await balanceIn(tx, driverId));
+    // Dívida pelo saldo DISPONÍVEL (o crédito de cartão ainda preso não paga dívida).
+    const problem = settlementProblem(v.amountCents, (await balanceIn(tx, driverId)) - (await heldIn(tx, driverId)));
     if (problem) throw new ApiError(409, problem);
     const [open] = await tx.select({ id: s.debtSettlements.id }).from(s.debtSettlements).where(and(eq(s.debtSettlements.driverId, driverId), eq(s.debtSettlements.status, "pending")));
     if (open) throw new ApiError(409, "Você já tem um pagamento em análise. Aguarde a equipe confirmar.");
@@ -107,6 +117,6 @@ export async function resolveSettlement(id: string, v: { status: "confirmed" | "
     if (v.status === "confirmed") {
       await tx.insert(s.ledger).values({ driverId: row.driverId, type: "debt_settlement", amountCents: row.amountCents, description: "Quitação com a Orbi confirmada" });
     }
-    return { settlement: row, balanceCents: await balanceIn(tx, row.driverId) };
+    return { settlement: row, balanceCents: (await balanceIn(tx, row.driverId)) - (await heldIn(tx, row.driverId)) };
   });
 }

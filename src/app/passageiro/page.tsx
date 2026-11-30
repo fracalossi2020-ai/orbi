@@ -15,6 +15,9 @@ import { motoOfferedAt } from "@/shared/moto-soon";
 import { KIND_LABEL } from "@/shared/place";
 import { METHOD_INFO, type PaymentMethod } from "@/shared/payment-methods";
 import { PixPay } from "@/frontend/components/app/PixPay";
+import { CardPick } from "@/frontend/components/app/CardPick";
+import { brandName } from "@/frontend/components/app/CardManager";
+import { cardCeilingMessage, cardOffered, CARD_MAX_HOLD_CENTS, passengerDebtMessage } from "@/shared/card-payment";
 import Link from "next/link";
 import { PassengerStart, type StartPick } from "@/frontend/components/app/PassengerStart";
 
@@ -44,6 +47,8 @@ type Option = { categoryId: string; slug: string; name: string; description: str
 type Quote = {
   region: { name: string }; route: { distanceM: number; durationS: number; geometry: [number, number][]; source: string }; options: Option[]; couponApplied: boolean;
   payment: Record<PaymentMethod, { available: boolean; note: string }>;
+  /** Cartão pelo app: valor em aberto de corrida anterior (bloqueia o pedido). */
+  card: { debtCents: number; addBlocked: boolean };
   /** Motoristas online agora que recebem por Pix na chave e por maquininha. */
   acceptingNow: { pix_driver: number; card_machine: number };
 };
@@ -53,8 +58,15 @@ type Ride = {
   driverPix: { key: string; keyType: string | null; payload: string; name: string } | null;
   vehicle: { make: string; model: string; color: string; plate: string } | null;
   rider: { name: string; phone: string | null } | null;
-  totalCents: number; grossCents: number; serviceFeeCents: number; discountCents: number; paymentMethod: string; paymentStatus: string; pixCopyPaste: string | null; messages: Message[]; shareToken: string; myRating: number | null;
+  totalCents: number; grossCents: number; serviceFeeCents: number; discountCents: number; paymentMethod: string; paymentStatus: string; pixCopyPaste: string | null; pix: PixInfo | null; card: CardInfo | null; messages: Message[]; shareToken: string; myRating: number | null;
 };
+
+/** Cobrança no cartão pelo app: bandeira, final, quanto foi reservado e quanto foi cobrado. */
+type CardInfo = { status: string; brand: string | null; last4: string | null; reservedCents: number; capturedCents: number | null };
+
+/** Cobrança Pix pelo app: QR em imagem e copia e cola enquanto vale; prazo; se dá para gerar outro. */
+type PixInfo = { status: string; attempt: number; expiresAt: string | null; copyPaste: string | null; qrBase64: string | null; canRegenerate: boolean };
+const pixOpen = (r: Ride) => !!r.pix && ["creating", "pending", "failed", "expired", "review"].includes(r.pix.status);
 
 type Pick = "origin" | "dest" | `stop${number}`;
 type Stop = { id: number; place: Place | null };
@@ -83,17 +95,18 @@ const INTENT_HINT: Record<Intent, string> = {
  * Atalhos para o que o app já faz, antes de digitar o destino. Uma fileira só, que rola de lado no celular.
  * "Moto" só aparece quando alguma cidade tem a categoria ligada no painel.
  */
-function Services({ hasMoto, onPick }: { hasMoto: boolean; onPick: (i: Intent | null) => void }) {
-  const items: { id: Intent | null; label: string; icon: string }[] = [
+function Services({ hasMoto, onPick, onlyMoto = false }: { hasMoto: boolean; onPick: (i: Intent | null) => void; onlyMoto?: boolean }) {
+  const all: { id: Intent | null; label: string; icon: string }[] = [
     { id: null, label: "Viagem", icon: "car" },
     { id: "schedule", label: "Agendar", icon: "calendar" },
     { id: "other", label: "Para outra pessoa", icon: "users" },
     ...(hasMoto ? [{ id: "moto" as const, label: "Moto", icon: "moto" }] : []),
   ];
+  const items = all.filter((it) => !onlyMoto || it.id === "moto");
   return (
     // A rolagem lateral recorta o que sai da fileira: a folga de 6 px em volta (compensada pela margem negativa)
     // deixa inteiro o contorno de foco global (2 px + 3 px de afastamento).
-    <div role="group" aria-label="Serviços" data-testid="services" className="-mx-1.5 -mt-1.5 mb-2 flex gap-2 overflow-x-auto p-1.5 [scrollbar-width:none]">
+    <div role="group" aria-label="Serviços" data-testid="services" className="-mx-1.5 -mt-1.5 mb-2 flex gap-2 overflow-x-auto p-1.5 [scrollbar-width:none] lg:flex-wrap lg:overflow-visible">
       {items.map((it) => (
         <button key={it.label} type="button" onClick={() => onPick(it.id)}
           className="flex min-h-12 shrink-0 items-center gap-2 rounded-[22px] bg-tint py-1.5 pr-4 pl-1.5 text-sm font-semibold text-ink transition-colors hover:bg-tint-2">
@@ -186,6 +199,9 @@ function RequestPanel({ onCreated, setMapState, recent, firstName, wide3 = false
   const [quote, setQuote] = useState<Quote | null>(null);
   const [category, setCategory] = useState<string | null>(null);
   const [method, setMethod] = useState<PaymentMethod>("cash");
+  // Cartão pelo app: o cartão escolhido e a função que gera o token do código de segurança no navegador (SDK do provedor).
+  const [cardId, setCardId] = useState<string | null>(null);
+  const cardToken = useRef<null | (() => Promise<string>)>(null);
   const [coupon, setCoupon] = useState("");
   const [gpsNote, setGpsNote] = useState<string | null>(null);
   const [askLocation, setAskLocation] = useState(false);
@@ -331,6 +347,10 @@ function RequestPanel({ onCreated, setMapState, recent, firstName, wide3 = false
   }, [points, quote, picking, preview, editing, origin, gps, category]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const selected = quote?.options.find((o) => o.categoryId === category);
+  // Trocou para uma corrida acima do teto do cartão: volta para a primeira forma disponível.
+  useEffect(() => {
+    if (method === "card" && quote && selected && !cardOffered(selected.totalCents)) setMethod(METHOD_ORDER.find((x) => x !== "card" && quote.payment[x].available) ?? "cash");
+  }, [method, quote, selected?.totalCents]); // eslint-disable-line react-hooks/exhaustive-deps
   if (booked) {
     return (
       <div className="anim-rise space-y-3" data-testid="booked">
@@ -349,8 +369,15 @@ function RequestPanel({ onCreated, setMapState, recent, firstName, wide3 = false
   const minAt = toLocalInput(new Date(Date.now() + 31 * 60_000));
   const maxAt = toLocalInput(new Date(Date.now() + 7 * 24 * 3600_000));
   const pickName = (p: Pick) => (p === "origin" ? "a partida" : p === "dest" ? "o destino final" : `a parada ${stops.findIndex((s) => `stop${s.id}` === p) + 1}`);
-  const requestDisabled = busy || !category || (forOther && (riderName.trim().length < 2 || riderPhone.length < 10)) || (when === "later" && !at);
-  const submitRide = () => { setError(null); run(async () => { await api("/api/rides", { body: { origin, dest, categoryId: category, paymentMethod: method, couponCode: quote?.couponApplied ? coupon : null, rider: forOther ? { name: riderName, phone: riderPhone } : null, stops: filledStops, scheduledFor: when === "later" && at ? new Date(at).toISOString() : null } });
+  // Cartão pelo app vale até o teto por corrida; acima disso a forma não é oferecida (e a tela diz por quê).
+  const cardTooBig = !!selected && !cardOffered(selected.totalCents);
+  const methodOk = (m: PaymentMethod) => !!quote?.payment[m].available && (m !== "card" || !cardTooBig);
+  const owes = (quote?.card.debtCents ?? 0) > 0;
+  const requestDisabled = busy || owes || !category || (method === "card" && !cardId) || (forOther && (riderName.trim().length < 2 || riderPhone.length < 10)) || (when === "later" && !at);
+  const submitRide = () => { setError(null); run(async () => {
+    // Cartão: o token do código de segurança sai do campo do provedor; o número do cartão nunca passa pela Orbi.
+    const cardPay = method === "card" ? { cardId: cardId!, token: await (cardToken.current ?? (() => Promise.reject(new Error("Escolha um cartão e digite o código de segurança."))))() } : null;
+    await api("/api/rides", { body: { origin, dest, categoryId: category, paymentMethod: method, card: cardPay, couponCode: quote?.couponApplied ? coupon : null, rider: forOther ? { name: riderName, phone: riderPhone } : null, stops: filledStops, scheduledFor: when === "later" && at ? new Date(at).toISOString() : null } });
     if (when === "later") setBooked(new Date(at).toISOString());
     onCreated();
   }); };
@@ -411,81 +438,78 @@ function RequestPanel({ onCreated, setMapState, recent, firstName, wide3 = false
   // ---------------------------------------------------------------- computador largo: três colunas
   if (wide3) {
     return (
-      <>
-        <aside className="card min-h-0 space-y-4 self-start overflow-auto p-5 lg:max-h-full" aria-label="Pedido">
-          <div>
-            {firstName && <p className="text-sm font-semibold text-brand">{greeting()}, {firstName}</p>}
-            <h1 className="display text-2xl">Peça uma viagem</h1>
+      <div className="flex flex-1 flex-col gap-5" aria-label="Pedido">
+        <div>
+          {firstName && <p className="text-sm font-semibold text-brand">{greeting()}, {firstName}</p>}
+          <h1 className="display text-[1.75rem] leading-tight xl:text-3xl">Para onde vamos?</h1>
+        </div>
+        {fieldsBlock(true)}
+        {dest && <SaveAs place={dest} places={saved.places} onSaved={saved.reload} />}
+        {!quote && <>{whenBlock}{riderBlock}</>}
+        {!quote ? (
+          <div className="space-y-4">
+            {busy && <p className="text-sm text-muted" role="status">Calculando a rota e os preços…</p>}
+            {!dest && <Shortcuts places={saved.places} recent={recent} onPick={setDest} />}
+            {!dest && hasMoto && <Services hasMoto={hasMoto} onPick={pickService} onlyMoto />}
+            {busy && <div className="space-y-3">{[0, 1, 2].map((i) => <div key={i} className="map-loading h-20 rounded-2xl" />)}</div>}
+            <ErrorNote>{error}</ErrorNote>
           </div>
-          {fieldsBlock(true)}
-          {whenBlock}
-          {riderBlock}
-          {dest && <SaveAs place={dest} places={saved.places} onSaved={saved.reload} />}
-        </aside>
-        <section className="flex min-h-0 flex-col" aria-labelledby="escolha">
-          <div className="min-h-0 flex-1 space-y-4 overflow-auto pr-1 pb-4">
-            <h2 id="escolha" className="display text-3xl xl:text-4xl">{quote ? "Escolha uma viagem" : "Para onde vamos?"}</h2>
-            {!quote ? (
-              <div className="space-y-4">
-                <p className="text-muted">{busy ? "Calculando a rota e os preços…" : dest ? "Calculando…" : "Digite o destino final ao lado ou escolha um atalho: as opções e os preços aparecem aqui."}</p>
-                {!dest && <Services hasMoto={hasMoto} onPick={pickService} />}
-                {!dest && <Shortcuts places={saved.places} recent={recent} onPick={setDest} />}
-                {!dest && <SafetyCard />}
-                {busy && <div className="space-y-3">{[0, 1, 2].map((i) => <div key={i} className="map-loading h-24 rounded-2xl" />)}</div>}
-              </div>
-            ) : (
-              <>
-                <p className="num text-sm text-muted">{km(quote.route.distanceM)} · cerca de {mins(quote.route.durationS)} de viagem · {quote.region.name}</p>
-                {quote.route.source === "estimate" && <Note tone="warn">Serviço de rotas indisponível: distância e preço estimados em linha reta.</Note>}
-                {hint && <Note tone="warn">{hint}</Note>}
-                <div role="radiogroup" aria-label="Categoria" className="space-y-2">
-                  {quote.options.map((o) => {
-                    const on = category === o.categoryId;
-                    return (
-                      <button key={o.categoryId} type="button" role="radio" aria-checked={on} onClick={() => { setCategory(o.categoryId); setHint(null); }}
-                        className={`group flex w-full items-center gap-5 rounded-[22px] px-5 py-4 text-left transition-[box-shadow,background-color,transform] duration-300 ${on ? "bg-surface shadow-[0_0_0_2.5px_var(--primary)_inset,0_18px_40px_-26px_rgb(0_0_0/.5)]" : "hover:bg-surface hover:shadow-[0_0_0_1px_var(--line)_inset]"}`}>
-                        <span aria-hidden="true" className={`relative grid h-16 w-28 shrink-0 place-items-center transition-transform duration-500 ${on ? "translate-x-1.5" : "group-hover:translate-x-1"}`}>
-                          <CategoryArt slug={o.slug} seats={o.seats} className={"w-28"} />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex flex-wrap items-center gap-2"><span className="display text-2xl">{o.name}</span><span className="inline-flex items-center gap-0.5 text-sm text-muted"><Icon name="user" size={14} />{o.seats}</span></span>
-                          <span className="num block text-sm">{o.pickupEtaS !== null ? <>Chega {clock(o.pickupEtaS + quote.route.durationS)} · motorista a {mins(o.pickupEtaS)}</> : <span className="text-muted">Sem motoristas online agora</span>}</span>
-                          <span className="mt-1 flex flex-wrap items-center gap-1.5">
-                            {o.categoryId === fastest && <span className="inline-flex items-center gap-1 rounded-md bg-primary px-1.5 py-0.5 text-xs font-semibold text-on-primary"><Icon name="bolt" size={12} />Mais rápido</span>}
-                            {o.categoryId === cheapest && quote.options.length > 1 && <span className="rounded-md bg-surface-2 px-1.5 py-0.5 text-xs font-semibold text-brand">Mais barato</span>}
-                            <span className="text-sm text-muted">{o.description}</span>
-                          </span>
-                        </span>
-                        <span className="num text-right text-xl font-bold">{brl(o.totalCents)}{o.discountCents > 0 && <span className="block text-xs font-normal text-muted line-through">{brl(o.totalCents + o.discountCents)}</span>}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {selected && <p className="num text-xs text-muted">Corrida {brl(selected.grossCents)}{selected.serviceFeeCents > 0 && ` + taxa de serviço ${brl(selected.serviceFeeCents)}`}{selected.discountCents > 0 && ` − cupom ${brl(selected.discountCents)}`}</p>}
-                {couponBlock}
-              </>
-            )}
-          </div>
-          {/* Barra fixa: forma de pagamento e o botão de pedir, sempre à vista. */}
-          {quote && (
-            <div className="card flex flex-wrap items-center gap-3 p-3" data-testid="order-bar">
-              <label className="flex min-w-0 flex-1 items-center gap-3 rounded-2xl px-2">
-                <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-2 text-brand"><Icon name={METHOD_INFO[method].icon} size={20} /></span>
-                <span className="min-w-0 flex-1">
-                  <span className="sr-only">Forma de pagamento</span>
-                  <select aria-label="Forma de pagamento" className="w-full cursor-pointer truncate bg-transparent py-2 font-semibold outline-none" value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)}>
-                    {METHOD_ORDER.filter((m) => quote.payment[m].available).map((m) => <option key={m} value={m}>{METHOD_INFO[m].label}</option>)}
-                  </select>
-                  <span className="block truncate text-xs text-muted">{METHOD_INFO[method].how}</span>
-                </span>
-              </label>
-              <button type="button" className="btn btn-primary btn-lg min-w-[16rem] flex-1" disabled={requestDisabled} onClick={submitRide}>{requestLabel}</button>
-              <div className="basis-full"><ErrorNote>{error}</ErrorNote></div>
+        ) : (
+          <section className="space-y-3" aria-labelledby="escolha">
+            <h2 id="escolha" className="display text-xl">Escolha uma viagem</h2>
+            <p className="num text-sm text-muted">{km(quote.route.distanceM)} · cerca de {mins(quote.route.durationS)} de viagem · {quote.region.name}</p>
+            {quote.route.source === "estimate" && <Note tone="warn">Serviço de rotas indisponível: distância e preço estimados em linha reta.</Note>}
+            {hint && <Note tone="warn">{hint}</Note>}
+            <div role="radiogroup" aria-label="Categoria" className="space-y-2">
+              {quote.options.map((o) => {
+                const on = category === o.categoryId;
+                return (
+                  <button key={o.categoryId} type="button" role="radio" aria-checked={on} onClick={() => { setCategory(o.categoryId); setHint(null); }}
+                    className={`group flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition-[box-shadow,background-color] ${on ? "bg-[color-mix(in_srgb,var(--primary)_8%,transparent)] shadow-[0_0_0_2px_var(--primary)_inset]" : "shadow-[0_0_0_1px_var(--line)_inset] hover:bg-surface-2"}`}>
+                    <span aria-hidden="true" className="relative grid h-12 w-[4.5rem] shrink-0 place-items-center">
+                      <CategoryArt slug={o.slug} seats={o.seats} className={"w-[4.5rem]"} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex flex-wrap items-center gap-2"><span className="display text-lg">{o.name}</span><span className="inline-flex items-center gap-0.5 text-xs text-muted"><Icon name="user" size={12} />{o.seats}</span></span>
+                      <span className="num block text-xs">{o.pickupEtaS !== null ? <>Chega {clock(o.pickupEtaS + quote.route.durationS)} · motorista a {mins(o.pickupEtaS)}</> : <span className="text-muted">Sem motoristas online agora</span>}</span>
+                      <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                        {o.categoryId === fastest && <span className="inline-flex items-center gap-1 rounded-md bg-primary px-1.5 py-0.5 text-xs font-semibold text-on-primary"><Icon name="bolt" size={12} />Mais rápido</span>}
+                        {o.categoryId === cheapest && quote.options.length > 1 && <span className="rounded-md bg-surface-2 px-1.5 py-0.5 text-xs font-semibold text-brand">Mais barato</span>}
+                        <span className="truncate text-xs text-muted">{o.description}</span>
+                      </span>
+                    </span>
+                    <span className="num text-right text-lg font-bold">{brl(o.totalCents)}{o.discountCents > 0 && <span className="block text-xs font-normal text-muted line-through">{brl(o.totalCents + o.discountCents)}</span>}</span>
+                  </button>
+                );
+              })}
             </div>
-          )}
-          {!quote && <ErrorNote>{error}</ErrorNote>}
-        </section>
-      </>
+            {selected && <p className="num text-xs text-muted">Corrida {brl(selected.grossCents)}{selected.serviceFeeCents > 0 && ` + taxa de serviço ${brl(selected.serviceFeeCents)}`}{selected.discountCents > 0 && ` − cupom ${brl(selected.discountCents)}`}</p>}
+            {couponBlock}
+            {quote.payment.card.available && cardTooBig && <p className="text-xs text-muted" data-testid="card-ceiling">{cardCeilingMessage(CARD_MAX_HOLD_CENTS)}</p>}
+            {owes && <Note tone="warn">{passengerDebtMessage(quote.card.debtCents)} <Link className="font-semibold underline" href="/passageiro/conta#cartoes">Pagar agora</Link></Note>}
+          </section>
+        )}
+        {quote && <>{whenBlock}{riderBlock}</>}
+        {(quote || (!dest && !askLocation)) && <SafetyCard />}
+        {/* Barra fixa no fim do painel: forma de pagamento e o botão de pedir, sempre à vista. */}
+        {quote && (
+          <div className="sticky -bottom-6 z-10 -mx-6 mt-auto -mb-6 space-y-3 border-t border-line bg-surface px-6 pt-4 pb-6" data-testid="order-bar">
+            <label className="flex min-w-0 items-center gap-3 rounded-2xl">
+              <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-2 text-brand"><Icon name={METHOD_INFO[method].icon} size={20} /></span>
+              <span className="min-w-0 flex-1">
+                <span className="sr-only">Forma de pagamento</span>
+                <select aria-label="Forma de pagamento" className="w-full cursor-pointer truncate bg-transparent py-1 font-semibold outline-none" value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)}>
+                  {METHOD_ORDER.filter(methodOk).map((m) => <option key={m} value={m}>{METHOD_INFO[m].label}</option>)}
+                </select>
+                <span className="block truncate text-xs text-muted">{METHOD_INFO[method].how}</span>
+              </span>
+            </label>
+            {method === "card" && selected && !cardTooBig && <CardPick totalCents={selected.totalCents} cardId={cardId} onCard={setCardId} tokenRef={cardToken} />}
+            <button type="button" className="btn btn-primary btn-lg w-full" disabled={requestDisabled} onClick={submitRide}>{requestLabel}</button>
+            <ErrorNote>{error}</ErrorNote>
+          </div>
+        )}
+      </div>
     );
   }
 
@@ -615,7 +639,7 @@ function RequestPanel({ onCreated, setMapState, recent, firstName, wide3 = false
           <fieldset>
             <legend className="mb-1.5 text-sm font-semibold max-md:sr-only">Pagamento</legend>
             <div className="space-y-2 max-md:-m-1 max-md:flex max-md:gap-2 max-md:space-y-0 max-md:overflow-x-auto max-md:p-1 max-md:[scrollbar-width:none]" role="radiogroup" aria-label="Forma de pagamento">
-              {METHOD_ORDER.filter((m) => quote.payment[m].available).map((m) => {
+              {METHOD_ORDER.filter(methodOk).map((m) => {
                 const info = METHOD_INFO[m];
                 const n = m === "pix_driver" || m === "card_machine" ? quote.acceptingNow[m] : null;
                 return (
@@ -631,7 +655,10 @@ function RequestPanel({ onCreated, setMapState, recent, firstName, wide3 = false
               })}
             </div>
             <p className="mt-1.5 text-xs text-muted md:hidden">{METHOD_INFO[method].how}{(method === "pix_driver" || method === "card_machine") && quote.acceptingNow[method] === 0 ? " · nenhum motorista online aceita agora" : ""}</p>
-            {!quote.payment.pix.available && <p className="mt-1.5 text-xs text-muted max-md:hidden">Pix e cartão pelo app entram após o contrato com o provedor de pagamentos.</p>}
+            {!quote.payment.pix.available && <p className="mt-1.5 text-xs text-muted max-md:hidden">{quote.payment.pix.note.startsWith("Aguardando") ? "Pix e cartão pelo app entram após o contrato com o provedor de pagamentos." : `Pix pelo app: ${quote.payment.pix.note}`}</p>}
+            {quote.payment.card.available && cardTooBig && <p className="mt-1.5 text-xs text-muted" data-testid="card-ceiling">{cardCeilingMessage(CARD_MAX_HOLD_CENTS)}</p>}
+            {method === "card" && selected && !cardTooBig && <div className="mt-2"><CardPick totalCents={selected.totalCents} cardId={cardId} onCard={setCardId} tokenRef={cardToken} /></div>}
+            {owes && <div className="mt-2"><Note tone="warn">{passengerDebtMessage(quote.card.debtCents)} <Link className="font-semibold underline" href="/passageiro/conta#cartoes">Pagar agora</Link></Note></div>}
           </fieldset>
 
           {/* Celular: agendar, outra pessoa e cupom ficam recolhidos; o caminho principal é carro, pagamento e pedir. */}
@@ -716,6 +743,9 @@ function ActiveRide({ ride, reload }: { ride: Ride; reload: () => void }) {
       {ride.driver?.locationAt && ["accepted", "arrived", "in_progress"].includes(ride.status) && <GpsLine driver={ride.driver} />}
       {ride.driverPix && <PixPay pix={ride.driverPix} totalCents={ride.totalCents} />}
       {ride.paymentMethod === "card_machine" && ride.status === "in_progress" && <Note tone="ok">No fim da viagem, pague {brl(ride.totalCents)} na maquininha do motorista.</Note>}
+      {ride.card && ride.card.status === "reserved" && ["scheduled", "searching", "accepted", "arrived", "in_progress"].includes(ride.status) && (
+        <Note tone="ok"><span data-testid="card-reserved">Reservamos até {brl(ride.card.reservedCents)} no cartão {brandName(ride.card.brand ?? "")} final {ride.card.last4}; cobramos só o valor final da corrida.</span></Note>
+      )}
 
       {ride.driver && <RideChat rideId={ride.id} messages={ride.messages} onSent={reload} />}
 
@@ -734,7 +764,60 @@ function ActiveRide({ ride, reload }: { ride: Ride; reload: () => void }) {
   );
 }
 
-function RateLast({ ride, onDone }: { ride: Ride; onDone: () => void }) {
+/** Cartão pelo app no fim da corrida: o que foi cobrado (ou o que ficou em aberto). */
+function CardCharge({ ride }: { ride: Ride }) {
+  const c = ride.card;
+  if (!c || ride.status !== "completed") return null;
+  const label = `${brandName(c.brand ?? "")} final ${c.last4}`;
+  if (c.status === "paid" && c.capturedCents !== null) {
+    const extra = ride.totalCents - c.capturedCents;
+    return <Note tone="ok"><span data-testid="card-charged">Cobrado no cartão {label}: {brl(c.capturedCents)}.{extra > 0 ? ` Os outros ${brl(extra)} ficaram em aberto: pague por Pix em Conta > Pagamentos.` : ""}</span></Note>;
+  }
+  if (c.status === "capture_failed") return <Note tone="warn"><span data-testid="card-failed">Não conseguimos cobrar o cartão {label}. O valor de {brl(ride.totalCents)} ficou em aberto: pague por Pix em <Link className="font-semibold underline" href="/passageiro/conta#cartoes">Conta &gt; Pagamentos</Link> para voltar a pedir corridas.</span></Note>;
+  if (c.status === "reserved") return <Note>Cobrando o valor final no cartão {label}…</Note>;
+  if (c.status === "review") return <Note tone="warn">Estamos conferindo a cobrança no cartão. A equipe da Orbi resolve, você não precisa pagar de novo.</Note>;
+  return null;
+}
+
+/** Pix pelo app: QR Code, prazo, copia e cola, e "Gerar novo Pix" quando venceu ou falhou. */
+function PixDue({ ride, reload }: { ride: Ride; reload: () => void }) {
+  const pix = ride.pix;
+  const { busy, error, run } = useAction();
+  const [copied, setCopied] = useState(false);
+  if (!pix || !pixOpen(ride)) return null;
+  const until = pix.expiresAt ? new Date(pix.expiresAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : null;
+  const again = () => run(async () => { await api(`/api/rides/${ride.id}/pix`, { body: {} }); reload(); });
+  if (pix.status === "creating") return <Note>Gerando o seu Pix, só um instante.</Note>;
+  if (pix.status === "review") return <Note tone="warn">Estamos conferindo o seu pagamento. A equipe da Orbi resolve, você não precisa pagar de novo.</Note>;
+  if (pix.status !== "pending") {
+    return (
+      <div className="space-y-2" data-testid="pix-retry">
+        <Note tone="warn">{pix.status === "expired" ? "O prazo do Pix venceu e nada foi cobrado." : "Não foi possível concluir a cobrança do Pix."}{pix.canRegenerate ? "" : " Fale com o suporte da Orbi."}</Note>
+        {pix.canRegenerate && <button type="button" className="btn btn-primary w-full" disabled={busy} onClick={again}>Gerar novo Pix</button>}
+        <ErrorNote>{error}</ErrorNote>
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2" data-testid="pix-pending">
+      <p className="text-sm font-semibold">Pague com Pix{until ? ` até ${until}` : ""}</p>
+      {pix.qrBase64 && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={`data:image/png;base64,${pix.qrBase64}`} alt="QR Code do Pix" width={192} height={192} className="mx-auto size-48 rounded-xl bg-white p-2" />
+      )}
+      {pix.copyPaste && (
+        <div className="space-y-1">
+          <p className="text-sm font-semibold">Pix copia e cola</p>
+          <textarea readOnly className="input text-xs" value={pix.copyPaste} aria-label="Código Pix" />
+          <button type="button" className="btn btn-soft w-full" onClick={() => { navigator.clipboard?.writeText(pix.copyPaste!).then(() => setCopied(true)).catch(() => null); }}>{copied ? "Código copiado" : "Copiar código"}</button>
+        </div>
+      )}
+      <p className="text-xs text-muted">Assim que o banco confirmar, esta tela atualiza sozinha.</p>
+    </div>
+  );
+}
+
+function RateLast({ ride, onDone, reload }: { ride: Ride; onDone: () => void; reload: () => void }) {
   const [stars, setStars] = useState(0);
   const { busy, error, run } = useAction();
   return (
@@ -742,14 +825,16 @@ function RateLast({ ride, onDone }: { ride: Ride; onDone: () => void }) {
       <h1 className="display text-[1.9rem] leading-none md:text-4xl">Você chegou</h1>
       <p className="num text-sm text-muted">{brl(ride.totalCents)} · {METHOD_LABEL[ride.paymentMethod]}{ride.paymentMethod === "cash" ? " (pague ao motorista)" : ride.paymentMethod === "card_machine" ? " (pague na maquininha do motorista)" : ""}</p>
       {ride.driverPix && <PixPay pix={ride.driverPix} totalCents={ride.totalCents} />}
-      {ride.pixCopyPaste && <div className="space-y-1"><p className="text-sm font-semibold">Pix copia e cola</p><textarea readOnly className="input text-xs" value={ride.pixCopyPaste} aria-label="Código Pix" /></div>}
-      {ride.paymentStatus === "failed" && <Note tone="warn">Não foi possível gerar a cobrança. Nossa equipe vai entrar em contato.</Note>}
-      <p className="font-semibold">Como foi a viagem com {ride.driver?.name}?</p>
-      <Stars value={stars} onChange={setStars} size={36} />
+      <PixDue ride={ride} reload={reload} />
+      <CardCharge ride={ride} />
+      {!ride.myRating && <>
+        <p className="font-semibold">Como foi a viagem com {ride.driver?.name}?</p>
+        <Stars value={stars} onChange={setStars} size={36} />
+      </>}
       <ErrorNote>{error}</ErrorNote>
       <div className="flex gap-2">
-        <button type="button" className="btn btn-primary flex-1" disabled={!stars || busy} onClick={() => run(async () => { await api(`/api/rides/${ride.id}/rate`, { body: { stars } }); onDone(); })}>Enviar avaliação</button>
-        <button type="button" className="btn btn-ghost" onClick={onDone}>Agora não</button>
+        {!ride.myRating && <button type="button" className="btn btn-primary flex-1" disabled={!stars || busy} onClick={() => run(async () => { await api(`/api/rides/${ride.id}/rate`, { body: { stars } }); onDone(); })}>Enviar avaliação</button>}
+        <button type="button" className={ride.myRating ? "btn btn-soft flex-1" : "btn btn-ghost"} onClick={onDone}>{ride.myRating ? "Fechar" : "Agora não"}</button>
       </div>
     </div>
   );
@@ -807,7 +892,9 @@ export default function PassengerHome() {
       return true;
     });
   }, [data?.history]);
-  const justEnded = data?.history.find((r) => r.status === "completed" && !r.myRating && r.id !== dismissed && new Date((r as unknown as { endedAt: string }).endedAt).getTime() > startedAt - 3600_000);
+  // Corrida recém-concluída por avaliar, ou com Pix ainda por pagar (até 14 dias): a tela de fim de corrida continua até resolver.
+  const justEnded = data?.history.find((r) => r.status === "completed" && r.id !== dismissed && ((!r.myRating && new Date((r as unknown as { endedAt: string }).endedAt).getTime() > startedAt - 3600_000)
+    || (pixOpen(r) && new Date((r as unknown as { endedAt: string }).endedAt).getTime() > startedAt - 14 * 86_400_000)));
   const lastFailed = data?.history[0] && data.history[0].status === "no_driver" && data.history[0].id !== dismissed && new Date((data.history[0] as unknown as { endedAt: string }).endedAt).getTime() > startedAt - 600_000 ? data.history[0] : null;
 
   const showRequest = !(loading && !data) && !active && !justEnded && !lastFailed;
@@ -826,10 +913,10 @@ export default function PassengerHome() {
 
   // Celular: tela menos a barra de cima (3,5rem) e a de baixo (4rem + margem do iPhone), para o botão de pedir nunca ficar escondido.
   return (
-    <div className="relative flex h-[calc(100svh-3.5rem-env(safe-area-inset-top)-var(--nav-h))] flex-col md:h-[calc(100svh-4rem)] lg:grid lg:grid-cols-[minmax(320px,370px)_minmax(0,1.15fr)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:gap-6 lg:p-6">
+    <div className="relative flex h-[calc(100svh-3.5rem-env(safe-area-inset-top)-var(--nav-h))] flex-col md:h-[calc(100svh-4rem)] lg:grid lg:grid-cols-[minmax(400px,440px)_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)]">
       {/* Celular e tablet: o mapa ocupa a tela e o painel flutua por cima. Computador largo: o mapa é a terceira coluna. */}
-      <MapView className="min-h-[32%] flex-1 md:absolute md:inset-0 lg:relative lg:inset-auto lg:col-start-3 lg:row-start-1 lg:min-h-0 lg:overflow-hidden lg:rounded-[28px] lg:shadow-[0_0_0_1px_var(--line)]" ariaLabel="Mapa da viagem" recenter
-        padding={wide3 ? { top: 70, bottom: 60, left: 60, right: 60 } : wide ? { top: 90, bottom: 90, left: 540, right: 90 } : { top: 60, bottom: 50, left: 40, right: 40 }}
+      <MapView className="min-h-[32%] flex-1 md:absolute md:inset-0 lg:relative lg:inset-auto lg:col-start-2 lg:row-start-1 lg:min-h-0 lg:overflow-hidden" ariaLabel="Mapa da viagem" recenter
+        padding={wide3 ? { top: 80, bottom: 70, left: 70, right: 70 } : wide ? { top: 90, bottom: 90, left: 540, right: 90 } : { top: 60, bottom: 50, left: 40, right: 40 }}
         points={active ? activePoints : mapState.points} route={active ? active.geometry : mapState.route} onPick={active ? undefined : mapState.onPick} picking={!active && mapState.picking}
         preview={active ? null : mapState.preview} routeLabel={active || wide3 ? null : mapState.routeLabel} endLabels={active || !wide3 ? null : mapState.endLabels} cars={active ? undefined : nearby?.cars}>
         {!active && nearby && (
@@ -841,14 +928,14 @@ export default function PassengerHome() {
       </MapView>
       {/* Computador largo: no pedido, as duas primeiras colunas vêm do próprio painel (a seção "some" com display: contents);
           com corrida em andamento, um cartão ocupa as duas colunas. */}
-      <section className={`float-panel anim-sheet z-10 -mt-4 max-h-[calc(68%+1rem)] overflow-auto rounded-t-[28px] bg-surface p-4 pt-3 pb-0 md:absolute md:top-6 md:bottom-6 md:left-6 md:mt-0 md:h-fit md:max-h-[calc(100%-3rem)] md:w-[460px] md:rounded-[32px] md:p-6 ${
-        showRequest && wide3 ? "lg:contents" : "lg:static lg:col-span-2 lg:col-start-1 lg:row-start-1 lg:h-fit lg:max-h-full lg:w-auto lg:max-w-2xl"}`}>
+      <section className={`float-panel anim-sheet z-10 -mt-4 max-h-[calc(68%+1rem)] overflow-auto rounded-t-[28px] bg-surface p-4 pt-3 pb-0 md:absolute md:top-6 md:bottom-6 md:left-6 md:mt-0 md:h-fit md:max-h-[calc(100%-3rem)] md:w-[460px] md:rounded-[32px] md:p-6 lg:p-6 ${
+        "lg:static lg:col-start-1 lg:row-start-1 lg:flex lg:h-full lg:max-h-full lg:w-auto lg:flex-col lg:rounded-none lg:border-r lg:border-line lg:!shadow-none"}`}>
         <span aria-hidden="true" className="mx-auto -mt-1 mb-3 block h-1.5 w-10 rounded-full bg-line md:hidden" />
         {/* Celular: o respiro do fim fica aqui dentro, para o botão fixo do pedido encostar na borda sem deixar conteúdo passando por baixo. */}
-        <div className="pb-4 md:contents">
+        <div className="pb-4 md:contents lg:flex lg:flex-1 lg:flex-col lg:pb-0">
         {loading && !data ? <Spinner />
           : active ? <ActiveRide ride={active} reload={reload} />
-          : justEnded ? <RateLast ride={justEnded} onDone={() => { setDismissed(justEnded.id); reload(); }} />
+          : justEnded ? <RateLast ride={justEnded} reload={reload} onDone={() => { setDismissed(justEnded.id); reload(); }} />
           : lastFailed ? (
             <div className="space-y-3">
               <h1 className="display text-2xl">Nenhum motorista disponível</h1>

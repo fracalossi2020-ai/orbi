@@ -5,7 +5,7 @@ import type { Role } from "./permissions";
 import { STAFF } from "./permissions";
 
 /** Ações de POST /api/admin/:ação que sempre pedem reautenticação. */
-export const STEP_UP_ACTIONS = new Set(["settlements", "withdrawals", "cpf-release", "cpf-block-release", "staff", "settings"]);
+export const STEP_UP_ACTIONS = new Set(["settlements", "withdrawals", "cpf-release", "cpf-block-release", "staff", "settings", "payments", "passenger-debts"]);
 
 /** Recursos genéricos (/api/admin/r/:recurso) com dinheiro, regras comerciais ou áreas de atuação: criar, editar e apagar pedem. */
 export const STEP_UP_RESOURCES = new Set(["tariffs", "plans", "coupons", "modalities", "regions"]);

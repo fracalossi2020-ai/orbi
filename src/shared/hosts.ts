@@ -97,7 +97,7 @@ export type PathDecision =
   /** Vai para outro host (to) ou, sem "to", para outro caminho do mesmo host (path). */
   | { type: "redirect"; to?: HostRole; path?: string };
 
-const APP_PAGES = new Set(["entrar", "cadastro", "passageiro", "motorista", "v", "loja"]);
+const APP_PAGES = new Set(["entrar", "cadastro", "passageiro", "motorista", "v", "loja", "parceiro"]);
 /** APIs sem sessão obrigatória, úteis aos três (cidades, busca de lugares, mapa). */
 const SHARED_API = new Set(["public", "geo", "map-style"]);
 const ADMIN_ACCOUNT = new Set(["mfa", "mfa-start", "mfa-enable", "mfa-recovery", "mfa-disable", "sessions", "reauth-code", "step-up"]);

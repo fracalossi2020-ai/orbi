@@ -1,0 +1,1 @@
+ALTER TABLE "ledger" ADD COLUMN "base_available_at" timestamp with time zone;

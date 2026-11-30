@@ -22,11 +22,13 @@ export function HelpPage({ priorityNote, topics }: { priorityNote?: string; topi
   return (
     <>
       <PageTitle sub={priorityNote ?? "Ajuda, reclamações e sugestões ficam registradas aqui."}>Central de ajuda</PageTitle>
-      <div className="mb-5 flex items-center gap-3 rounded-2xl p-4" style={{ background: "color-mix(in srgb, var(--danger) 10%, transparent)" }}>
+      <div className="mb-5 flex items-center gap-3 rounded-2xl p-4 lg:mb-6" style={{ background: "color-mix(in srgb, var(--danger) 10%, transparent)" }}>
         <span className="text-danger"><Icon name="sos" /></span>
         <p className="flex-1 text-sm">Em emergência, ligue para a polícia.</p>
         <a href="tel:190" className="btn btn-danger btn-sm">Ligar 190</a>
       </div>
+      <div className="lg:grid lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:items-start lg:gap-10">
+      <div>
       {topics && topics.length > 0 && (
         <section aria-labelledby="assuntos" className="mb-6">
           <h2 id="assuntos" className="mb-3 text-lg font-bold">Com o que precisa de ajuda?</h2>
@@ -52,7 +54,9 @@ export function HelpPage({ priorityNote, topics }: { priorityNote?: string; topi
         <ErrorNote>{error}</ErrorNote>
         <button className="btn btn-primary" disabled={busy}>{busy ? "Enviando…" : "Enviar"}</button>
       </form>
-      <h2 className="display mt-8 mb-3 text-2xl">Seus chamados</h2>
+      </div>
+      <div>
+      <h2 className="display mt-8 mb-3 text-2xl lg:mt-0">Seus chamados</h2>
       {loading && !data ? <Spinner /> : !data?.tickets.length ? <Empty icon="help" title="Nenhum chamado aberto" /> : (
         <ul className="space-y-3">
           {data.tickets.map((t) => (
@@ -65,6 +69,8 @@ export function HelpPage({ priorityNote, topics }: { priorityNote?: string; topi
           ))}
         </ul>
       )}
+      </div>
+      </div>
     </>
   );
 }
@@ -184,8 +190,8 @@ export function AccountPage({ children, hero }: { children?: React.ReactNode; he
     <>
       {!hero && <PageTitle>Conta</PageTitle>}
       {!u ? <Spinner /> : (
-        <div className="space-y-6">
-          {hero ? hero(u) : <section className="card p-5">
+        <div className="space-y-6 lg:grid lg:grid-cols-2 lg:items-start lg:gap-6 lg:space-y-0">
+          {hero ? <div className="lg:col-span-2">{hero(u)}</div> : <section className="card p-5 lg:col-span-2">
             <p className="display text-2xl">{u.name}</p>
             <p className="text-muted">{[u.email, u.phone].filter(Boolean).join(" · ")}</p>
             <p className="mt-2 text-sm">{u.ratingCount ? <>Sua nota: <strong className="num">{u.rating!.toFixed(1).replace(".", ",")}</strong> em {u.ratingCount} avaliaç{u.ratingCount > 1 ? "ões" : "ão"}</> : "Você ainda não recebeu avaliações."}</p>

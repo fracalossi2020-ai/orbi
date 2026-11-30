@@ -136,9 +136,9 @@ export function BannerCarousel() {
   return (
     <section aria-roledescription="carrossel" aria-label="Promoções" className="space-y-0">
       <ul ref={box} onScroll={onScroll} onPointerDown={() => setTouching(true)} onPointerUp={() => setTouching(false)} onPointerCancel={() => setTouching(false)}
-        data-testid="food-banners" className="relative -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-7 pb-0.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+        data-testid="food-banners" className="relative -mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-7 pb-0.5 [scrollbar-width:none] lg:mx-0 lg:px-0 [&::-webkit-scrollbar]:hidden">
         {FOOD_BANNERS.map((b, k) => (
-          <li key={b.id} aria-roledescription="slide" aria-label={`${k + 1} de ${n}`} className="w-full max-w-[420px] shrink-0 snap-center">
+          <li key={b.id} aria-roledescription="slide" aria-label={`${k + 1} de ${n}`} className="w-full max-w-[420px] shrink-0 snap-center lg:w-[calc((100%-1.5rem)/3)] lg:max-w-none">
             <Slide b={b} focusable={k === i} />
           </li>
         ))}

@@ -3,6 +3,7 @@ import { proxyHops } from "@/shared/runtime-config";
 import { decidePath, hostRole, hostsConfig, hostUrl, isStaffAreaPath, requestHost, type HostRole } from "@/shared/hosts";
 import { adminAllowList, ipAllowed } from "@/shared/ip-allow";
 import { rawClientIp } from "@/shared/client-ip";
+import { mpCspApplies, mpCspSources } from "@/shared/card-payment";
 
 /**
  * Política de Segurança de Conteúdo (CSP) com um código aleatório (nonce) por página.
@@ -60,21 +61,24 @@ export function proxy(req: NextRequest) {
   const https = cfg && role ? cfg.urls[role].startsWith("https://") : (process.env.APP_URL ?? "").startsWith("https://");
   // O painel não usa WebAssembly (o decodificador do carro 3D saiu): sem 'wasm-unsafe-eval' nele.
   const wasm = role === "admin" ? "" : " 'wasm-unsafe-eval'";
+  // Cartão pelo app: só com o cartão configurado e só nas páginas do app do passageiro (/passageiro/**), abre o necessário para o SDK e o formulário do Mercado Pago (scripts com nonce/strict-dynamic).
+  const mp = mpCspApplies(path) ? mpCspSources(process.env) : { script: [], frame: [], connect: [], img: [] };
+  const extra = (list: string[]) => (list.length ? ` ${list.join(" ")}` : "");
   const csp = [
     "default-src 'self'",
     // strict-dynamic: scripts carregados por um script confiável (os pedaços do app) também valem.
     // wasm-unsafe-eval: ficou do decodificador do carro 3D; no painel já não vai. Em desenvolvimento, o React usa eval.
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${wasm}${dev ? " 'unsafe-eval'" : ""}`,
+    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'${wasm}${extra(mp.script)}${dev ? " 'unsafe-eval'" : ""}`,
     // Estilos em linha: usados pelo mapa e pelas animações; não executam código.
     "style-src 'self' 'unsafe-inline'",
-    `img-src 'self' data: blob: ${MAP_HOST}`,
+    `img-src 'self' data: blob: ${MAP_HOST}${extra(mp.img)}`,
     "font-src 'self' data:",
-    `connect-src 'self' ${MAP_HOST}${dev ? " ws: wss:" : ""}`,
+    `connect-src 'self' ${MAP_HOST}${extra(mp.connect)}${dev ? " ws: wss:" : ""}`,
     "worker-src 'self' blob:",
     "manifest-src 'self'",
     "media-src 'self'",
     "object-src 'none'",
-    "frame-src 'none'",
+    mp.frame.length ? `frame-src ${mp.frame.join(" ")}` : "frame-src 'none'",
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "form-action 'self'",

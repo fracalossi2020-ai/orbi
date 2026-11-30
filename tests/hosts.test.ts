@@ -71,6 +71,14 @@ describe("qual host serve qual caminho", () => {
     expect(d("app", "/%E0%A4%A").type).toBe("notFound");
     expect(pathSegments("/a/./b")).toBeNull();
   });
+  it("/parceiro (painel do vendedor do Orbi Food) e /loja só no app; os outros hosts mandam para o app", () => {
+    for (const p of ["/parceiro", "/parceiro/qualquer", "/loja"]) {
+      expect(d("app", p)).toEqual({ type: "allow" });
+      expect(d("www", p)).toEqual({ type: "redirect", to: "app" });
+      expect(d("admin", p)).toEqual({ type: "redirect", to: "app" });
+    }
+    expect(d("app", "/PARCEIRO").type).toBe("allow");
+  });
   it("/api/auth e /api/events: app e painel, não o www", () => {
     for (const p of ["/api/auth/login", "/api/events"]) {
       expect(d("app", p).type).toBe("allow");

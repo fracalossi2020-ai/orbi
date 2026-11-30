@@ -5,6 +5,7 @@ import { Icon } from "@/frontend/components/Icon";
 import { IconGlyph, type GlyphName } from "@/frontend/components/IconGlyph";
 import { AccountPage, type AccountUser } from "@/frontend/components/app/SharedPages";
 import { SavedPlacesCard } from "@/frontend/components/app/SavedPlaces";
+import { CardManager } from "@/frontend/components/app/CardManager";
 import { api } from "@/frontend/components/ui";
 
 /** Topo da Conta: nome grande, nota e atalhos para o que mais se usa. */
@@ -58,5 +59,5 @@ function DriveCard() {
 }
 
 export default function Page() {
-  return <AccountPage hero={(u) => <Hero u={u} />}><DriveCard /><SavedPlacesCard /></AccountPage>;
+  return <AccountPage hero={(u) => <Hero u={u} />}><DriveCard /><CardManager /><SavedPlacesCard /></AccountPage>;
 }

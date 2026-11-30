@@ -35,13 +35,15 @@ test("cadastro público não cria administrador nem motorista", async () => {
   }
 });
 
+// Pix e cartão pelo app são testados em e2e/pix.spec.ts e e2e/card.spec.ts (o servidor de testes tem o Mercado Pago falso ligado).
+// Aqui: forma desligada no painel é recusada no servidor; cartão sem os dados do cartão também.
 test("pagamento indisponível é recusado no servidor", async () => {
   const p = await passengerApi();
   const admin = await adminApi();
   const cats = await (await admin.get("/api/admin/r/categories")).json();
-  const res = await p.post("/api/rides", { data: RIDE_BODY(cats.rows[0].id, { paymentMethod: "pix" }) });
-  expect(res.status()).toBe(409);
-  expect((await res.json()).error).toContain("forma de pagamento");
+  const semCartao = await p.post("/api/rides", { data: RIDE_BODY(cats.rows[0].id, { paymentMethod: "card" }) });
+  expect(semCartao.status()).toBe(409);
+  expect((await semCartao.json()).error).toContain("cartão");
 });
 
 test("fora da área de atendimento é recusado", async () => {
